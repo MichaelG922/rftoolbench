@@ -2,6 +2,7 @@
   "name": "rftoolbench",
   "displayName": "RF Toolbench",
   "description": "RF analysis inside VS Code: IQ recordings as a zoomable waterfall + spectrum with playback, measurements, markers, spectrum masks and signal extraction to SigMF.",
+  "icon": "media/icon.png",
   "version": "1.0.0",
   "publisher": "mikieg92",
   "license": "MIT",

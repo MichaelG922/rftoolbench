@@ -26,7 +26,8 @@ def manifest(pkg):
     <DisplayName>{escape(pkg['displayName'])}</DisplayName>
     <Description xml:space="preserve">{escape(pkg['description'])}</Description>
     <Categories>{escape(','.join(pkg.get('categories', [])))}</Categories>
-    <GalleryFlags>Public</GalleryFlags>
+    <GalleryFlags>Public</GalleryFlags>{f'''
+    <Icon>extension/{escape(pkg['icon'])}</Icon>''' if pkg.get('icon') else ''}
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{escape(pkg['engines']['vscode'])}" />
       <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="{escape(kinds)}" />
@@ -38,7 +39,8 @@ def manifest(pkg):
   <Dependencies />
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
-    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />{f'''
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/{escape(pkg['icon'])}" Addressable="true" />''' if pkg.get('icon') else ''}
   </Assets>
 </PackageManifest>
 """
