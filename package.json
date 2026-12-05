@@ -1,0 +1,190 @@
+{
+  "name": "rftoolbench",
+  "displayName": "RF Toolbench",
+  "description": "RF analysis inside VS Code: IQ recordings as a zoomable waterfall + spectrum with playback, measurements, markers, spectrum masks and signal extraction to SigMF.",
+  "version": "1.0.0",
+  "publisher": "mikieg92",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MichaelG922/rftoolbench.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MichaelG922/rftoolbench/issues"
+  },
+  "homepage": "https://github.com/MichaelG922/rftoolbench#readme",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "sdr",
+    "iq",
+    "rf",
+    "spectrogram",
+    "waterfall",
+    "spectrum",
+    "sigmf",
+    "radio"
+  ],
+  "main": "./src/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [],
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "rftoolbench.iqViewer",
+        "displayName": "RF Toolbench IQ Viewer",
+        "selector": [
+          {
+            "filenamePattern": "*.sigmf-meta"
+          },
+          {
+            "filenamePattern": "*.sigmf-data"
+          },
+          {
+            "filenamePattern": "*.cu8"
+          },
+          {
+            "filenamePattern": "*.cs8"
+          },
+          {
+            "filenamePattern": "*.ci8"
+          },
+          {
+            "filenamePattern": "*.cs16"
+          },
+          {
+            "filenamePattern": "*.ci16"
+          },
+          {
+            "filenamePattern": "*.sc16"
+          },
+          {
+            "filenamePattern": "*.cf32"
+          },
+          {
+            "filenamePattern": "*.fc32"
+          },
+          {
+            "filenamePattern": "*.cfile"
+          },
+          {
+            "filenamePattern": "*.sdriq"
+          }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "rftoolbench.iqViewerOptional",
+        "displayName": "RF Toolbench IQ Viewer",
+        "selector": [
+          {
+            "filenamePattern": "*.wav"
+          },
+          {
+            "filenamePattern": "*.raw"
+          },
+          {
+            "filenamePattern": "*.iq"
+          },
+          {
+            "filenamePattern": "*.bin"
+          },
+          {
+            "filenamePattern": "*.dat"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
+    "commands": [
+      {
+        "command": "rftoolbench.openIq",
+        "title": "Open in RF Toolbench IQ Viewer",
+        "category": "RF Toolbench"
+      },
+      {
+        "command": "rftoolbench.editMetadata",
+        "title": "Edit Recording Metadata (sample rate, centre frequency, format)",
+        "category": "RF Toolbench"
+      },
+      {
+        "command": "rftoolbench.openCandidates",
+        "title": "Show Candidates on Their Recording",
+        "category": "RF Toolbench"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "rftoolbench.openIq",
+          "group": "navigation@90"
+        },
+        {
+          "command": "rftoolbench.openCandidates",
+          "when": "resourceExtname == .json",
+          "group": "navigation@91"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "rftoolbench.openIq",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "RF Toolbench",
+      "properties": {
+        "rftoolbench.colormap": {
+          "type": "string",
+          "enum": [
+            "nightfire",
+            "turbo",
+            "viridis",
+            "inferno",
+            "gray"
+          ],
+          "default": "nightfire",
+          "description": "Waterfall colour map."
+        },
+        "rftoolbench.maxFftSize": {
+          "type": "number",
+          "default": 262144,
+          "description": "Largest FFT the automatic resolution may pick when zoomed in on frequency."
+        },
+        "rftoolbench.workers": {
+          "type": "number",
+          "default": 0,
+          "description": "Spectrogram worker threads (0 = CPU count - 1, at most 16)."
+        },
+        "rftoolbench.extract.bandwidthMargin": {
+          "type": "number",
+          "default": 2.0,
+          "description": "Extraction output rate = selected bandwidth × this (integer decimation)."
+        },
+        "rftoolbench.extract.guardSeconds": {
+          "type": "number",
+          "default": 0,
+          "description": "Seconds of padding kept either side of the selected time span."
+        },
+        "rftoolbench.extract.directory": {
+          "type": "string",
+          "default": "",
+          "description": "Where the save dialog starts. Empty: the last folder used, else <workspace>/extracts."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "node tools/devserver.js",
+    "package": "python3 tools/package_vsix.py"
+  }
+}

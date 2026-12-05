@@ -1,0 +1,154 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { fft, windowFor } = require('../src/dsp/fft');
+const { planView, computeRows, computeSpectrum, rowPasses } = require('../src/dsp/spectrogram');
+const { Pool } = require('../src/dsp/pool');
+const { SampleReader } = require('../src/iq/reader');
+const { describe, workerView } = require('../src/iq/formats');
+const { tmpdir, tones, encode } = require('./fixtures');
+
+test('fft matches a direct DFT', () => {
+  for (const n of [2, 8, 64, 512]) {
+    const re = new Float64Array(n), im = new Float64Array(n);
+    for (let i = 0; i < n; i++) { re[i] = Math.sin(i * 1.3) + 0.2 * i; im[i] = Math.cos(i * 0.7); }
+    const xr = Float64Array.from(re), xi = Float64Array.from(im);
+    fft(re, im);
+    for (let k = 0; k < n; k++) {
+      let sr = 0, si = 0;
+      for (let t = 0; t < n; t++) {
+        const a = (-2 * Math.PI * k * t) / n;
+        sr += xr[t] * Math.cos(a) - xi[t] * Math.sin(a);
+        si += xr[t] * Math.sin(a) + xi[t] * Math.cos(a);
+      }
+      assert.ok(Math.abs(sr - re[k]) < 1e-9 * n && Math.abs(si - im[k]) < 1e-9 * n, `n=${n} k=${k}`);
+    }
+  }
+});
+
+function makeRecording(fsHz, n, list, code = 'cf32_le') {
+  const dir = tmpdir();
+  const p = path.join(dir, 'tone.sigmf-data');
+  fs.writeFileSync(p, encode(tones(n, fsHz, list), code));
+  fs.writeFileSync(path.join(dir, 'tone.sigmf-meta'), JSON.stringify({
+    global: { 'core:datatype': code, 'core:sample_rate': fsHz }, captures: [{ 'core:sample_start': 0, 'core:frequency': 100e6 }],
+  }));
+  return describe(p);
+}
+
+function argmax(a, from, len) {
+  let best = from;
+  for (let i = from; i < from + len; i++) if (a[i] > a[best]) best = i;
+  return best - from;
+}
+
+test('a full-scale bin-centred tone reads 0 dBFS in the column holding its frequency', () => {
+  const fsHz = 1e6, f = 250e3 - 1e6 / 1024 * 7; // on a bin centre at n = 1024
+  const d = makeRecording(fsHz, 1 << 16, [{ f, amp: 1 }]);
+  const p = planView(d, { t0: 0, t1: d.sampleCount / fsHz, f0: -fsHz / 2, f1: fsHz / 2, rows: 4, cols: 512, fftSize: 1024 });
+  assert.strictEqual(p.fftSize, 1024);
+  const reader = new SampleReader(workerView(d));
+  const { mean, peak } = computeRows(reader, workerView(d), p, [...Array(p.rows).keys()]);
+  for (let r = 0; r < p.rows; r++) {
+    const c = argmax(mean, r * p.outCols, p.outCols);
+    const lo = p.freqLo + c * p.colHz;
+    assert.ok(f >= lo && f < lo + p.colHz, `tone ${f} not in column ${c} [${lo}, ${lo + p.colHz})`);
+    assert.ok(Math.abs(mean[r * p.outCols + c]) < 0.01, `peak ${mean[r * p.outCols + c]} dBFS`);
+    assert.ok(peak[r * p.outCols + c] >= mean[r * p.outCols + c] - 1e-6);
+  }
+  reader.close();
+});
+
+test('auto FFT size follows the frequency zoom and negative frequencies land left of centre', () => {
+  const fsHz = 2e6, f = -312.5e3;
+  const d = makeRecording(fsHz, 1 << 18, [{ f, amp: 0.5 }], 'ci16_le');
+  const wide = planView(d, { t0: 0, t1: 0.1, f0: -1e6, f1: 1e6, rows: 10, cols: 1000 });
+  const narrow = planView(d, { t0: 0, t1: 0.1, f0: -320e3, f1: -305e3, rows: 10, cols: 1000 });
+  assert.strictEqual(wide.fftSize, 512);
+  assert.ok(wide.outCols <= 1000);
+  assert.ok(narrow.fftSize >= 65536, `narrow ${narrow.fftSize}`);
+  const reader = new SampleReader(workerView(d));
+  const { mean } = computeRows(reader, workerView(d), narrow, [0]);
+  const c = argmax(mean, 0, narrow.outCols);
+  const centre = narrow.freqLo + (c + 0.5) * narrow.colHz;
+  assert.ok(Math.abs(centre - f) <= narrow.colHz, `found ${centre}`);
+  assert.ok(Math.abs(mean[c] - 20 * Math.log10(0.5)) < 1.5, `level ${mean[c]}`);
+  reader.close();
+});
+
+test('a burst shows in the rows covering its time span only', () => {
+  const fsHz = 1e6, n = 1 << 17;
+  const iq = tones(n, fsHz, [{ f: 100e3, amp: 1 }]);
+  for (let t = 0; t < n; t++) if (t < n / 2 || t >= (3 * n) / 4) { iq[2 * t] = 0; iq[2 * t + 1] = 0; }
+  const dir = tmpdir();
+  const p = path.join(dir, 'burst_1Msps.cf32');
+  fs.writeFileSync(p, encode(iq, 'cf32_le'));
+  const d = describe(p);
+  assert.strictEqual(d.sampleRate, 1e6);
+  const plan = planView(d, { t0: 0, t1: n / fsHz, f0: -5e5, f1: 5e5, rows: 8, cols: 256, fftSize: 256 });
+  const reader = new SampleReader(workerView(d));
+  const { mean } = computeRows(reader, workerView(d), plan, [...Array(8).keys()]);
+  const rowMax = [...Array(8).keys()].map((r) => Math.max(...mean.subarray(r * plan.outCols, (r + 1) * plan.outCols)));
+  assert.deepStrictEqual(rowMax.map((v) => v > -20), [false, false, false, false, true, true, false, false]);
+  reader.close();
+});
+
+test('spectrum line at a time inside the burst', () => {
+  const fsHz = 1e6;
+  const d = makeRecording(fsHz, 1 << 15, [{ f: -100e3, amp: 1 }]);
+  const reader = new SampleReader(workerView(d));
+  const { plan, mean } = computeSpectrum(reader, workerView(d), { t: 0.01, integ: 0.005, f0: -5e5, f1: 5e5, cols: 512, fftSize: 'auto' });
+  const c = argmax(mean, 0, plan.outCols);
+  assert.ok(Math.abs(plan.freqLo + (c + 0.5) * plan.colHz + 100e3) <= plan.colHz);
+  assert.ok(plan.frames > 1);
+  reader.close();
+});
+
+test('pool streams every row of a view and cancels superseded views', async (t) => {
+  const fsHz = 1e6;
+  const d = makeRecording(fsHz, 1 << 18, [{ f: 50e3, amp: 1 }]);
+  const pool = new Pool(3);
+  t.after(() => pool.dispose());
+  const ch = pool.allocChannel();
+  const plan = planView(d, { t0: 0, t1: d.sampleCount / fsHz, f0: -5e5, f1: 5e5, rows: 50, cols: 400 });
+  const seen = new Set();
+  const ok = await pool.runView(workerView(d), plan, ch, (rows, mean) => {
+    assert.strictEqual(mean.length, rows.length * plan.outCols);
+    for (const r of rows) { assert.ok(!seen.has(r)); seen.add(r); }
+  });
+  assert.ok(ok);
+  assert.strictEqual(seen.size, 50);
+  const big = planView(d, { t0: 0, t1: d.sampleCount / fsHz, f0: -5e5, f1: 5e5, rows: 2000, cols: 400, fftSize: 4096, detail: 'full' });
+  const first = pool.runView(workerView(d), big, ch, () => {});
+  const second = pool.runView(workerView(d), plan, ch, () => {});
+  assert.strictEqual(await first, false);
+  assert.strictEqual(await second, true);
+});
+
+test('row passes cover every row once, coarse first', () => {
+  const passes = rowPasses(200);
+  assert.deepStrictEqual(passes[0], [0, 64, 128, 192]);
+  assert.deepStrictEqual(passes[1].slice(0, 3), [16, 32, 48]);
+  const all = passes.flat().sort((a, b) => a - b);
+  assert.deepStrictEqual(all, [...Array(200).keys()]);
+});
+
+test('a fixed FFT larger than the view is max-pooled to at most one column per pixel, keeping a narrow tone', () => {
+  const fsHz = 1e6, f = 123e3;
+  const d = makeRecording(fsHz, 1 << 16, [{ f, amp: 1 }]);
+  const p = planView(d, { t0: 0, t1: 0.05, f0: -5e5, f1: 5e5, rows: 2, cols: 300, fftSize: 8192 });
+  assert.ok(p.pool > 1 && p.outCols <= 300, `pool ${p.pool} cols ${p.outCols}`);
+  const reader = new SampleReader(workerView(d));
+  const { mean } = computeRows(reader, workerView(d), p, [0]);
+  const c = argmax(mean, 0, p.outCols);
+  assert.ok(f >= p.freqLo + c * p.colHz && f < p.freqLo + (c + 1) * p.colHz);
+  assert.ok(mean[c] > -1, `pooled peak ${mean[c]}`);
+  reader.close();
+});
+
+test('window sums', () => {
+  assert.strictEqual(windowFor('rect', 16).sum, 16);
+  assert.ok(Math.abs(windowFor('hann', 1024).sum - 512) < 1e-9);
+});

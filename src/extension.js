@@ -1,0 +1,29 @@
+'use strict';
+const vscode = require('vscode');
+const { IqEditorProvider } = require('./editor');
+const { Pool } = require('./dsp/pool');
+
+let pool = null;
+
+function activate(context) {
+  pool = new Pool(vscode.workspace.getConfiguration('rftoolbench').get('workers', 0));
+  const provider = new IqEditorProvider(context, pool);
+  const options = { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: true };
+  context.subscriptions.push(
+    vscode.window.registerCustomEditorProvider('rftoolbench.iqViewer', provider, options),
+    vscode.window.registerCustomEditorProvider('rftoolbench.iqViewerOptional', provider, options),
+    vscode.commands.registerCommand('rftoolbench.openIq', (uri) => {
+      uri = uri || vscode.window.activeTextEditor?.document.uri;
+      if (uri) vscode.commands.executeCommand('vscode.openWith', uri, 'rftoolbench.iqViewerOptional');
+    }),
+    vscode.commands.registerCommand('rftoolbench.editMetadata', () => provider.editMetadata()),
+    vscode.commands.registerCommand('rftoolbench.openCandidates', (uri) => provider.openCandidates(uri)),
+    { dispose: () => pool.dispose() },
+  );
+}
+
+function deactivate() {
+  if (pool) pool.dispose();
+}
+
+module.exports = { activate, deactivate };

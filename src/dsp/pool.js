@@ -1,0 +1,128 @@
+'use strict';
+// worker_threads pool for spectrogram jobs. A view is split into small row chunks queued across all workers, so rows stream back
+// to the webview as they finish; spectrum lines (playback) jump the queue. Each open viewer owns a "channel": bumping its
+// generation abandons every queued and running chunk of its previous view. Rows are queued coarse to fine (rowPasses) and the
+// workers take turns reading (one shared lock): on a spinning disk parallel seeks were ~3x slower than serial ones, while
+// the FFTs still run in parallel.
+
+const os = require('os');
+const path = require('path');
+const { Worker } = require('worker_threads');
+
+const { rowPasses } = require('./spectrogram');
+
+const MAX_CHANNELS = 256;
+const ROWS_PER_CHUNK = 8;
+const IO_LOCK_SLOT = MAX_CHANNELS; // generations[IO_LOCK_SLOT]: the workers' shared read lock (reader.js)
+
+class Pool {
+  constructor(size) {
+    this.size = size > 0 ? size : Math.max(1, Math.min(16, os.cpus().length - 1));
+    this.generations = new Int32Array(new SharedArrayBuffer(4 * (MAX_CHANNELS + 1)));
+    this.workers = [];
+    this.idle = [];
+    this.queue = [];
+    this.pending = new Map();
+    this.nextId = 1;
+    this.nextChannel = 0;
+    this.freeChannels = [];
+  }
+
+  start() {
+    if (this.workers.length) return;
+    for (let i = 0; i < this.size; i++) {
+      const w = new Worker(path.join(__dirname, 'worker.js'));
+      w.postMessage({ type: 'init', generations: this.generations.buffer });
+      w.on('message', (m) => this.onResult(w, m));
+      w.on('error', (e) => console.error('rftoolbench worker error', e));
+      this.workers.push(w);
+      this.idle.push(w);
+    }
+  }
+
+  allocChannel() {
+    if (this.freeChannels.length) return this.freeChannels.pop();
+    if (this.nextChannel >= MAX_CHANNELS) throw new Error('too many open viewers');
+    return this.nextChannel++;
+  }
+
+  releaseChannel(ch) { this.bump(ch); this.freeChannels.push(ch); }
+
+  bump(ch) { return Atomics.add(this.generations, ch, 1) + 1; }
+
+  generation(ch) { return Atomics.load(this.generations, ch); }
+
+  run(task, { urgent = false } = {}) {
+    this.start();
+    return new Promise((resolve, reject) => {
+      const job = { id: this.nextId++, task, resolve, reject };
+      if (urgent) this.queue.unshift(job); else this.queue.push(job);
+      this.dispatch();
+    });
+  }
+
+  dispatch() {
+    while (this.idle.length && this.queue.length) {
+      const job = this.queue.shift();
+      const t = job.task;
+      if (t.type === 'rows' && this.generation(t.channel) !== t.generation) { job.resolve({ cancelled: true }); continue; }
+      const w = this.idle.pop();
+      this.pending.set(job.id, { job, worker: w });
+      w.postMessage({ ...t, id: job.id });
+    }
+  }
+
+  onResult(w, m) {
+    const entry = this.pending.get(m.id);
+    this.pending.delete(m.id);
+    this.idle.push(w);
+    if (entry) {
+      if (m.error) entry.job.reject(new Error(m.error)); else entry.job.resolve(m);
+    }
+    this.dispatch();
+  }
+
+  /** Computes view `plan` of recording `desc` on `channel`, calling onRows(rows, mean, peak) as chunks finish (rows: the row
+   *  indices, coarse passes first). Resolves true when complete, false if a newer view on the channel superseded it. */
+  async runView(desc, plan, channel, onRows) {
+    const generation = this.bump(channel);
+    this.queue = this.queue.filter((job) => {
+      if (job.task.type === 'rows' && job.task.channel === channel) { job.resolve({ cancelled: true }); return false; }
+      return true;
+    });
+    const chunks = [];
+    for (const pass of rowPasses(plan.rows)) {
+      // small chunks in the coarse passes, so they spread over every worker
+      const size = Math.max(1, Math.min(ROWS_PER_CHUNK, Math.ceil(pass.length / this.size)));
+      for (let i = 0; i < pass.length; i += size) {
+        const rows = pass.slice(i, i + size);
+        chunks.push(this.run({ type: 'rows', channel, generation, desc, plan, rows }).then((m) => {
+          if (m.cancelled || this.generation(channel) !== generation) return false;
+          onRows(rows, m.mean, m.peak);
+          return true;
+        }));
+      }
+    }
+    const done = await Promise.all(chunks);
+    return done.every(Boolean);
+  }
+
+  spectrum(desc, req, maxFft) {
+    return this.run({ type: 'spectrum', desc, req, maxFft }, { urgent: true });
+  }
+
+  /** A box analysis (dsp/analysis.js): type 'measure' or 'timedomain'. -> its result. */
+  async analyse(type, desc, req) {
+    const m = await this.run({ type, desc, req }, { urgent: true });
+    return m.result;
+  }
+
+  dispose() {
+    for (const w of this.workers) w.terminate();
+    this.workers = []; this.idle = [];
+    for (const job of this.queue) job.resolve({ cancelled: true });
+    this.queue = [];
+  }
+}
+
+module.exports = { Pool };

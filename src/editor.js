@@ -1,0 +1,290 @@
+'use strict';
+// The IQ viewer custom editor: one IqDocument per recording (its descriptor), one webview panel + ViewerSession (session.js)
+// per open editor. This file is the VS Code glue: panel setup, clipboard, metadata prompts and the sidecar.
+
+const path = require('path');
+const crypto = require('crypto');
+const vscode = require('vscode');
+const formats = require('./iq/formats');
+const { parseDatatype } = require('./iq/datatypes');
+const { ViewerSession, viewerHtml } = require('./session');
+const { parseSi, formatHz } = require('./util');
+const extract = require('./extract');
+const candidates = require('./candidates');
+
+const candidatesKey = (dataPath) => `rftoolbench.candidates:${dataPath}`;
+const JSON_FILTER = { 'Candidates (JSON)': ['json'], 'All files': ['*'] };
+
+class IqDocument {
+  constructor(uri, desc) {
+    this.uri = uri;
+    this.desc = desc;
+    this.sessions = new Set();
+  }
+  dispose() {}
+}
+
+class IqEditorProvider {
+  constructor(context, pool) {
+    this.context = context;
+    this.pool = pool;
+    this.active = null; // the IqDocument of the focused viewer (editMetadata command)
+    this.documents = new Set(); // IqDocuments with a viewer open
+  }
+
+  /** Explorer command on a candidates file: open the recording it came from with the candidates over it (or show them in its
+   *  viewer if that is already open). The recording comes from the file (candidates.js), else the user picks it. */
+  async openCandidates(uri) {
+    if (!uri) {
+      const picked = await vscode.window.showOpenDialog({ title: 'Candidates file', canSelectMany: false, filters: JSON_FILTER });
+      if (!picked) return;
+      uri = picked[0];
+    }
+    let list;
+    try { list = candidates.load(uri.fsPath); } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: ${e.message}`); return; }
+    let recording = list.recording && require('fs').existsSync(list.recording) ? list.recording : null;
+    if (!recording) {
+      const why = list.recording ? `${list.recording} is not available` : 'the file does not name its recording';
+      const picked = await vscode.window.showOpenDialog({
+        title: `Recording for ${path.basename(uri.fsPath)} (${why})`, canSelectMany: false,
+        defaultUri: vscode.Uri.file(path.dirname(list.recording || uri.fsPath)),
+      });
+      if (!picked) return;
+      recording = picked[0].fsPath;
+    }
+    const dataPath = formats.describe(recording).dataPath;
+    await this.context.workspaceState.update(candidatesKey(dataPath), uri.fsPath);
+    for (const d of this.documents) if (d.desc.dataPath === dataPath) for (const s of d.sessions) s.showCandidates(uri.fsPath);
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(recording), 'rftoolbench.iqViewerOptional');
+  }
+
+  async pickCandidates(document) {
+    const last = this.context.workspaceState.get(candidatesKey(document.desc.dataPath), null)
+      || this.context.workspaceState.get('rftoolbench.candidatesDir', null);
+    const start = last ? path.dirname(last) : (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || path.dirname(document.uri.fsPath));
+    const picked = await vscode.window.showOpenDialog({
+      title: `Candidates to show over ${path.basename(document.uri.fsPath)}`, canSelectMany: false, filters: JSON_FILTER,
+      defaultUri: vscode.Uri.file(last && last.endsWith('.json') ? last : start),
+    });
+    if (!picked) return null;
+    await this.context.workspaceState.update('rftoolbench.candidatesDir', picked[0].fsPath);
+    return picked[0].fsPath;
+  }
+
+  async openCustomDocument(uri) {
+    let desc = formats.describe(uri.fsPath);
+    if (desc.missing.length) desc = (await promptMetadata(desc)) || desc;
+    return new IqDocument(uri, desc);
+  }
+
+  async resolveCustomEditor(document, panel) {
+    const webview = panel.webview;
+    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
+    webview.options = { enableScripts: true, localResourceRoots: [media] };
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const csp = `default-src 'none'; img-src ${webview.cspSource} data: blob:; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';`;
+    webview.html = viewerHtml((f) => webview.asWebviewUri(vscode.Uri.joinPath(media, f)), csp, nonce);
+    const session = new ViewerSession(this.pool, () => document.desc, (m) => webview.postMessage(m), {
+      fileName: path.basename(document.uri.fsPath),
+      maxFft: () => vscode.workspace.getConfiguration('rftoolbench').get('maxFftSize', 262144),
+      settings: () => ({ colormap: vscode.workspace.getConfiguration('rftoolbench').get('colormap', 'nightfire') }),
+      // markers and band labels, per recording, kept in the workspace (not written next to the recording)
+      loadMarks: () => this.context.workspaceState.get(`rftoolbench.marks:${document.desc.dataPath}`, null),
+      candidatesFile: () => this.context.workspaceState.get(candidatesKey(document.desc.dataPath), null),
+      rememberCandidates: (file) => this.context.workspaceState.update(candidatesKey(document.desc.dataPath), file || undefined),
+      pickCandidates: () => this.pickCandidates(document),
+      handlers: {
+        copy: async (msg) => {
+          await vscode.env.clipboard.writeText(msg.text);
+          vscode.window.setStatusBarMessage(`RF Toolbench: ${msg.what || 'text'} copied`, 3000);
+        },
+        editMetadata: () => this.editMetadata(document),
+        extract: (msg) => this.extract(document, msg.candidate),
+        extractAll: (msg) => this.extractAll(document, msg.items),
+        saveMarks: (msg) => this.context.workspaceState.update(`rftoolbench.marks:${document.desc.dataPath}`, { markers: msg.markers, bands: msg.bands, mask: msg.mask || null }),
+        error: (msg) => console.error('rftoolbench webview:', msg.message),
+      },
+    });
+    document.sessions.add(session);
+    this.documents.add(document);
+    const sub = webview.onDidReceiveMessage((m) => session.handle(m));
+    const track = () => { if (panel.active) this.active = document; };
+    track();
+    const viewState = panel.onDidChangeViewState(track);
+    panel.onDidDispose(() => {
+      sub.dispose(); viewState.dispose();
+      document.sessions.delete(session);
+      if (!document.sessions.size) this.documents.delete(document);
+      session.dispose();
+      if (this.active === document && !document.sessions.size) this.active = null;
+    });
+  }
+
+  /** What extraction needs from the settings for this recording. */
+  extractSetup(document) {
+    const cfg = vscode.workspace.getConfiguration('rftoolbench');
+    const desc = document.desc;
+    const roots = [...(vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath), path.dirname(desc.dataPath)];
+    const options = (outputRate) => ({
+      bandwidth_margin: cfg.get('extract.bandwidthMargin', 2), output_rate: outputRate, guard_s: cfg.get('extract.guardSeconds', 0),
+    });
+    return { cfg, desc, roots, margin: cfg.get('extract.bandwidthMargin', 2), options };
+  }
+
+  /** Asks for the output sample rate. -> null (the decimated rate), a rate in Hz, or undefined if cancelled. */
+  async pickOutputRate(desc, bandwidthHz, margin, title) {
+    const decimation = Math.max(1, Math.floor(desc.sampleRate / (bandwidthHz * margin)));
+    const autoRate = desc.sampleRate / decimation;
+    const rate = await vscode.window.showQuickPick([
+      { label: `Decimated rate: ${formatHz(autoRate).replace('Hz', 'sps')}`, description: `decimate by ${decimation} (bandwidth × ${margin})`, value: null },
+      { label: '48 ksps', description: 'exact, polyphase resampling after decimation', value: 48000 },
+      { label: '96 ksps', description: 'exact, polyphase resampling after decimation', value: 96000 },
+      { label: 'Exact rate…', value: 'custom' },
+    ], { title });
+    if (!rate) return undefined;
+    if (rate.value !== 'custom') return rate.value;
+    const v = await vscode.window.showInputBox({ title: 'Exact output sample rate', prompt: 'e.g. 48k, 25k, 1.2M', validateInput: (t) => (parseSi(t) > 0 ? null : 'a positive rate') });
+    return v === undefined ? undefined : parseSi(v);
+  }
+
+  /** Extract every candidate in `items` (the viewer's filtered list) into one folder, one after another, with one progress
+   *  notification. Failures are listed at the end; the rest are kept. */
+  async extractAll(document, items) {
+    if (!items || !items.length) { vscode.window.showWarningMessage('RF Toolbench: no candidates to extract.'); return; }
+    const { cfg, desc, roots, margin, options } = this.extractSetup(document);
+    const widest = Math.max(...items.map((c) => c.f1 - c.f0));
+    const outputRate = await this.pickOutputRate(desc, widest, margin, `Extract ${items.length} candidates: output sample rate (the decimated rate is set by the widest, ${formatHz(widest)})`);
+    if (outputRate === undefined) return;
+    const base = cfg.get('extract.directory') || this.context.globalState.get('rftoolbench.extractDir') || path.join(roots[0], 'extracts');
+    const picked = await vscode.window.showOpenDialog({
+      title: `Folder for ${items.length} extracted signals`, openLabel: 'Extract here', canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
+      defaultUri: vscode.Uri.file(base),
+    });
+    if (!picked) return;
+    const outputDir = picked[0].fsPath;
+    await this.context.globalState.update('rftoolbench.extractDir', outputDir);
+    const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Extracting ${items.length} signals`, cancellable: true }, (progress, token) => {
+      const abort = new AbortController();
+      token.onCancellationRequested(() => abort.abort());
+      let last = 0;
+      return extract.runBatch({
+        desc, items, options: options(outputRate), outputDir, signal: abort.signal,
+        onProgress: (p, i, n) => { progress.report({ increment: (p - last) * 100, message: `${Math.min(i + 1, n)} of ${n}` }); last = p; },
+      });
+    });
+    const parts = [`${result.done.length} extracted`];
+    if (result.failed.length) parts.push(`${result.failed.length} failed (${result.failed.slice(0, 3).map((f) => `${f.id}: ${f.error}`).join('; ')}${result.failed.length > 3 ? '; …' : ''})`);
+    if (result.cancelled) parts.push('cancelled');
+    const show = result.failed.length ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+    const pick = await show(`RF Toolbench: ${parts.join(', ')} in ${path.basename(outputDir)}`, ...(result.done.length ? ['Reveal in Explorer'] : []));
+    if (pick === 'Reveal in Explorer') vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(result.done[0].meta_path));
+  }
+
+  async extract(document, candidate) {
+    const { cfg, desc, roots, margin, options } = this.extractSetup(document);
+    const outputRate = await this.pickOutputRate(desc, candidate.bandwidth_hz, margin,
+      `Extract ${formatHz(candidate.frequency_hz)}, ${formatHz(candidate.bandwidth_hz)} wide, ${(candidate.end_time_s - candidate.start_time_s).toFixed(3)} s: output sample rate`);
+    if (outputRate === undefined) return;
+    const dirSetting = cfg.get('extract.directory');
+    const lastDir = this.context.globalState.get('rftoolbench.extractDir');
+    const dir = dirSetting || lastDir || path.join(roots[0], 'extracts');
+    const target = await vscode.window.showSaveDialog({
+      title: 'Save the extracted signal as SigMF', saveLabel: 'Extract',
+      defaultUri: vscode.Uri.file(path.join(dir, extract.defaultStem(desc, candidate) + '.sigmf-meta')),
+      filters: { SigMF: ['sigmf-meta'] },
+    });
+    if (!target) return;
+    const outputBase = target.fsPath.replace(/\.sigmf-(meta|data)$/i, '');
+    await this.context.globalState.update('rftoolbench.extractDir', path.dirname(outputBase));
+    let done;
+    try {
+      done = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Extracting ${path.basename(outputBase)}`, cancellable: true }, (progress, token) => {
+        const abort = new AbortController();
+        token.onCancellationRequested(() => abort.abort());
+        let last = 0;
+        return extract.runExtraction({
+          desc, candidate, options: options(outputRate), outputBase, signal: abort.signal,
+          onProgress: (p) => { progress.report({ increment: (p - last) * 100, message: `${Math.round(p * 100)}%` }); last = p; },
+        });
+      });
+    } catch (e) {
+      if (e.message !== 'cancelled') vscode.window.showErrorMessage(`RF Toolbench: extraction failed: ${e.message}`);
+      return;
+    }
+    const meta = vscode.Uri.file(done.meta_path);
+    await vscode.commands.executeCommand('vscode.openWith', meta, 'rftoolbench.iqViewer', vscode.ViewColumn.Beside);
+    const note = `${done.num_samples.toLocaleString()} samples at ${formatHz(done.sample_rate_hz).replace('Hz', 'sps')}`;
+    const pick = await vscode.window.showInformationMessage(`Extracted ${path.basename(done.meta_path)}: ${note}`, 'Reveal in Explorer', 'Copy path');
+    if (pick === 'Reveal in Explorer') vscode.commands.executeCommand('revealInExplorer', meta);
+    if (pick === 'Copy path') vscode.env.clipboard.writeText(done.meta_path);
+  }
+
+  async editMetadata(document = this.active) {
+    if (!document) { vscode.window.showWarningMessage('RF Toolbench: open a recording in the IQ viewer first.'); return; }
+    if (document.desc.format === 'SigMF') {
+      vscode.window.showInformationMessage('RF Toolbench: a SigMF recording\'s metadata lives in its .sigmf-meta -- edit that file.');
+      return;
+    }
+    const desc = await promptMetadata(document.desc, true);
+    if (!desc) return;
+    document.desc = desc;
+    for (const s of document.sessions) s.init();
+  }
+}
+
+/** Asks for whatever is missing (or, with `all`, everything editable) and offers to save it as a sidecar. -> new descriptor,
+ *  or null if the user cancelled. */
+async function promptMetadata(desc, all = false) {
+  const name = path.basename(desc.dataPath);
+  const fields = {};
+  if (all || desc.missing.includes('datatype')) {
+    const items = ['cf32_le', 'ci16_le', 'ci8', 'cu8', 'ci32_le', 'cf64_le', 'ci16_be', 'cf32_be'].map((c) => ({ label: c, picked: desc.datatype?.code === c }));
+    if (desc.format !== 'raw IQ') items.length = 0;
+    if (items.length) {
+      const pick = await vscode.window.showQuickPick(items, { title: `${name}: sample format`, placeHolder: desc.datatype ? `now ${desc.datatype.code}` : 'interleaved I/Q sample format' });
+      if (!pick) return null;
+      fields.datatype = pick.label;
+    }
+  }
+  if (all || desc.missing.includes('sampleRate')) {
+    if (!(desc.format === 'SDRangel .sdriq' || desc.format === 'WAV IQ')) {
+      const v = await vscode.window.showInputBox({
+        title: `${name}: sample rate`, prompt: 'Samples per second, e.g. 2.4M, 250k, 10000000', value: desc.sampleRate ? String(desc.sampleRate) : '',
+        validateInput: (t) => (parseSi(t) > 0 ? null : 'a positive rate, e.g. 2.4M'),
+      });
+      if (v === undefined) return null;
+      fields.sample_rate_hz = parseSi(v);
+    }
+  }
+  if (all || desc.missing.length) {
+    const v = await vscode.window.showInputBox({
+      title: `${name}: centre frequency`, prompt: 'RF centre frequency, e.g. 855.7M (0 = show baseband offsets)',
+      value: desc.centerFreq ? String(desc.centerFreq) : '0',
+      validateInput: (t) => (parseSi(t) >= 0 ? null : 'a frequency, e.g. 162.025M'),
+    });
+    if (v === undefined) return null;
+    fields.center_frequency_hz = parseSi(v);
+  }
+  const summary = [
+    fields.datatype,
+    fields.sample_rate_hz && formatHz(fields.sample_rate_hz).replace('Hz', 'sps'),
+    fields.center_frequency_hz !== undefined && `centre ${formatHz(fields.center_frequency_hz)}`,
+  ].filter(Boolean).join(', ');
+  const choice = await vscode.window.showInformationMessage(
+    `Save ${summary} to ${path.basename(desc.sidecarPath)} (a sidecar next to the recording) so it is remembered?`, 'Save', 'Just this session');
+  if (!choice) return null;
+  if (choice === 'Save') {
+    formats.writeSidecar(desc.sidecarPath, fields);
+    return formats.describe(desc.dataPath);
+  }
+  // session only: re-describe, then lay the answers over it
+  const d = formats.describe(desc.dataPath);
+  if (fields.datatype) { d.datatype = parseDatatype(fields.datatype); d.sources.datatype = 'entered'; }
+  if (fields.sample_rate_hz) { d.sampleRate = fields.sample_rate_hz; d.sources.sampleRate = 'entered'; }
+  if (fields.center_frequency_hz !== undefined) { d.centerFreq = fields.center_frequency_hz; d.sources.centerFreq = 'entered'; }
+  d.sampleCount = d.datatype ? Math.floor(d.dataBytes / d.datatype.sampleBytes) : 0;
+  d.missing = [!d.datatype && 'datatype', !d.sampleRate && 'sampleRate'].filter(Boolean);
+  return d;
+}
+
+module.exports = { IqEditorProvider };

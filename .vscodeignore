@@ -1,0 +1,7 @@
+.vscode/**
+.gitignore
+dist/**
+test/**
+tools/**
+ROADMAP.md
+*.vsix

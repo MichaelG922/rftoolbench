@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RF Toolbench candidates file",
+  "description": "Time x frequency boxes to draw over a recording. Either an object with a `candidates` array, or the bare array.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["candidates"],
+      "properties": {
+        "recording": {
+          "type": "string",
+          "description": "Path of the recording the boxes belong to (absolute, or relative to this file). Used to open it from the explorer and to warn when the boxes are shown over another recording."
+        },
+        "capture": {
+          "type": "object",
+          "description": "The recording's parameters, to warn when they do not match the recording the boxes are shown on.",
+          "properties": {
+            "sample_rate_hz": { "type": "number", "exclusiveMinimum": 0 },
+            "center_frequency_hz": { "type": "number" }
+          }
+        },
+        "candidates": { "type": "array", "items": { "$ref": "#/$defs/candidate" } }
+      }
+    },
+    { "type": "array", "items": { "$ref": "#/$defs/candidate" } }
+  ],
+  "$defs": {
+    "candidate": {
+      "type": "object",
+      "required": ["frequency_hz", "bandwidth_hz", "start_time_s", "end_time_s"],
+      "properties": {
+        "id": { "type": ["string", "number"], "description": "Shown on the box and in the list. Default: #1, #2, ... in file order." },
+        "frequency_hz": { "type": "number", "description": "Absolute centre frequency (Hz), on the same scale as the recording's centre frequency." },
+        "bandwidth_hz": { "type": "number", "minimum": 0, "description": "Width of the box (Hz)." },
+        "start_time_s": { "type": "number", "description": "Start, in seconds from the first sample of the recording." },
+        "end_time_s": { "type": "number", "description": "End, in seconds from the first sample of the recording." },
+        "label": { "type": "string", "description": "What the signal is (a protocol, a classifier class, a note). Shown next to the id, and the list can be filtered by it." },
+        "records": { "type": "number", "description": "A count to show in the list (for example messages decoded from the signal)." }
+      }
+    }
+  }
+}

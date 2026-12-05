@@ -1,0 +1,274 @@
+'use strict';
+// One viewer's host side, independent of VS Code (so tools/devserver.js can drive the same webview in a browser): answers the
+// webview's 'view' and 'spectrum' requests for a recording on the shared worker pool. Anything VS Code-specific (clipboard,
+// metadata prompts) is passed in as `handlers`.
+
+const path = require('path');
+const formats = require('./iq/formats');
+const { planView } = require('./dsp/spectrogram');
+const { WINDOWS } = require('./dsp/fft');
+const { findEvents } = require('./dsp/mask');
+const candidates = require('./candidates');
+
+const SCAN_MAX_ROWS = 4000;
+const SCAN_COLS = 2048;
+
+const ROW_FLUSH_MS = 30; // rows finished within this long go to the webview in one message
+
+class ViewerSession {
+  /** @param pool  dsp/pool.Pool
+   *  @param getDesc  () -> the recording's current descriptor (it changes when metadata is edited)
+   *  @param post  (msg) -> sends to the webview
+   *  @param options  {fileName, maxFft: () -> number, settings: () -> {colormap}, loadMarks, candidatesFile: () -> path|null and
+   *                   rememberCandidates: (path|null) -> the candidates file shown over this recording, pickCandidates: async ()
+   *                   -> path|null (a file dialog), handlers: {type: async (msg) => ...}} */
+  constructor(pool, getDesc, post, options) {
+    this.pool = pool;
+    this.getDesc = getDesc;
+    this.post = post;
+    this.options = options;
+    this.channel = pool.allocChannel();
+    this.overviewChannel = pool.allocChannel(); // the minimap's whole-recording image
+    this.scanChannel = pool.allocChannel(); // new-energy scans
+    this.viewSeq = { view: 0, overview: 0 }; // the latest id asked for, per kind
+  }
+
+  init() {
+    this.post({
+      type: 'init', info: info(this.getDesc(), this.options.fileName), settings: this.options.settings(), windows: WINDOWS,
+      marks: this.options.loadMarks ? this.options.loadMarks() : null,
+    });
+    const file = this.options.candidatesFile && this.options.candidatesFile();
+    if (file) this.showCandidates(file, true);
+  }
+
+  /** Posts the candidates in `file` (candidates.js) with any mismatch notes. `quiet`: a remembered file that has gone is forgotten
+   *  rather than reported. */
+  showCandidates(file, quiet = false) {
+    let list;
+    try {
+      list = candidates.load(file);
+    } catch (e) {
+      if (quiet) { if (this.options.rememberCandidates) this.options.rememberCandidates(null); return; }
+      this.post({ type: 'candidates', error: e.code === 'ENOENT' ? `${path.basename(file)} not found` : e.message });
+      return;
+    }
+    this.post({ type: 'candidates', name: path.basename(file), dir: path.basename(path.dirname(file)), ...list, notes: candidates.check(list, this.getDesc()) });
+  }
+
+  async handle(msg) {
+    try {
+      if (msg.type === 'ready') this.init();
+      else if (msg.type === 'view') await this.view(msg, 'view', this.channel);
+      else if (msg.type === 'overview') await this.view(msg, 'overview', this.overviewChannel);
+      else if (msg.type === 'spectrum') await this.spectrum(msg);
+      else if (msg.type === 'measure' || msg.type === 'timedomain') await this.analyse(msg);
+      else if (msg.type === 'maskScan') await this.maskScan(msg);
+      else if (msg.type === 'maskScanCancel') this.pool.bump(this.scanChannel);
+      else if (msg.type === 'pickCandidates') {
+        const file = this.options.pickCandidates && (await this.options.pickCandidates());
+        if (!file) return;
+        if (this.options.rememberCandidates) this.options.rememberCandidates(file);
+        this.showCandidates(file);
+      } else if (msg.type === 'clearCandidates') { if (this.options.rememberCandidates) this.options.rememberCandidates(null); }
+      else if (this.options.handlers[msg.type]) await this.options.handlers[msg.type](msg);
+    } catch (e) {
+      this.post({ type: 'error', message: e.message });
+    }
+  }
+
+  /** A waterfall image: kind 'view' (the main waterfall) or 'overview' (the minimap), each on its own channel, so neither cancels
+   *  the other. Messages: <kind>Plan, <kind>Rows, <kind>Done ('plan', 'rows', 'viewDone' for the main view). */
+  async view(msg, kind, channel) {
+    const desc = this.getDesc();
+    if (desc.missing.length) return;
+    const types = kind === 'view' ? ['plan', 'rows', 'viewDone'] : ['overviewPlan', 'overviewRows', 'overviewDone'];
+    this.viewSeq[kind] = msg.viewId;
+    const plan = planView(desc, msg, this.options.maxFft());
+    this.post({ type: types[0], viewId: msg.viewId, plan });
+    let batch = [], timer = null;
+    const flush = () => {
+      timer = null;
+      if (!batch.length || this.viewSeq[kind] !== msg.viewId) { batch = []; return; }
+      const rows = new Int32Array(batch.reduce((n, b) => n + b.rows.length, 0));
+      const mean = new Float32Array(rows.length * plan.outCols), peak = new Float32Array(rows.length * plan.outCols);
+      let o = 0;
+      for (const b of batch) {
+        rows.set(b.rows, o);
+        mean.set(b.mean, o * plan.outCols); peak.set(b.peak, o * plan.outCols);
+        o += b.rows.length;
+      }
+      batch = [];
+      this.post({ type: types[1], viewId: msg.viewId, rows, mean, peak });
+    };
+    const done = await this.pool.runView(formats.workerView(desc), plan, channel, (rows, mean, peak) => {
+      batch.push({ rows, mean, peak });
+      timer ??= setTimeout(flush, ROW_FLUSH_MS);
+    });
+    if (timer) { clearTimeout(timer); flush(); }
+    if (done) this.post({ type: types[2], viewId: msg.viewId });
+  }
+
+  /** New-energy scan: the whole recording (over the mask's frequency span) as a spectrogram at the mask's bin width -- each row the
+   *  per-bin peak of every frame in it (detail 'full': nothing between rows is skipped, unless asked for 'sparse') --, then
+   *  dsp/mask.findEvents. Posts maskScanProgress while running, then maskScanResult. */
+  async maskScan(msg) {
+    const desc = this.getDesc();
+    if (desc.missing.length) return;
+    const fs = desc.sampleRate, fc = desc.centerFreq || 0, mask = msg.mask;
+    const n = Math.min(this.options.maxFft(), Math.max(64, 2 ** Math.round(Math.log2(fs / mask.binHz))));
+    const f0 = Math.max(-fs / 2, mask.points[0].f - fc), f1 = Math.min(fs / 2, mask.points[mask.points.length - 1].f - fc);
+    const rows = Math.max(1, Math.min(SCAN_MAX_ROWS, Math.floor(desc.sampleCount / n)));
+    const plan = planView(desc, { t0: 0, t1: desc.sampleCount / fs, f0, f1, rows, cols: SCAN_COLS, fftSize: n, window: msg.window, detail: msg.detail || 'full' }, this.options.maxFft());
+    const peak = new Float32Array(plan.rows * plan.outCols);
+    let done = 0, last = 0;
+    const t = Date.now();
+    const complete = await this.pool.runView(formats.workerView(desc), plan, this.scanChannel, (rowList, _mean, rowPeak) => {
+      for (let i = 0; i < rowList.length; i++) peak.set(rowPeak.subarray(i * plan.outCols, (i + 1) * plan.outCols), rowList[i] * plan.outCols);
+      done += rowList.length;
+      if (Date.now() - last > 200) { last = Date.now(); this.post({ type: 'maskScanProgress', reqId: msg.reqId, done, total: plan.rows }); }
+    });
+    if (!complete) { this.post({ type: 'maskScanResult', reqId: msg.reqId, cancelled: true }); return; }
+    const found = findEvents(peak, plan, fc, mask);
+    this.post({
+      type: 'maskScanResult', reqId: msg.reqId, ...found, seconds: (Date.now() - t) / 1000,
+      plan: { rows: plan.rows, fftSize: plan.fftSize, binHz: plan.binHz, detail: plan.detail, rowDt: (plan.t1 - plan.t0) / plan.rows },
+    });
+  }
+
+  async analyse(msg) {
+    const desc = this.getDesc();
+    if (desc.missing.length) return;
+    const result = await this.pool.analyse(msg.type, formats.workerView(desc), msg);
+    this.post({ type: `${msg.type}Result`, reqId: msg.reqId, result });
+  }
+
+  async spectrum(msg) {
+    const desc = this.getDesc();
+    if (desc.missing.length) return;
+    const r = await this.pool.spectrum(formats.workerView(desc), msg, this.options.maxFft());
+    this.post({ type: 'spectrum', reqId: msg.reqId, t: msg.t, plan: r.plan, mean: r.mean, peak: r.peak });
+  }
+
+  dispose() { for (const ch of [this.channel, this.overviewChannel, this.scanChannel]) this.pool.releaseChannel(ch); }
+}
+
+function info(d, fileName) {
+  return {
+    fileName: fileName || path.basename(d.dataPath), format: d.format, datatype: d.datatype ? d.datatype.code : null,
+    sampleRate: d.sampleRate, centerFreq: d.centerFreq, sampleCount: d.sampleCount, datetime: d.datetime,
+    duration: d.sampleRate ? d.sampleCount / d.sampleRate : 0, sources: d.sources, notes: d.notes, missing: d.missing,
+    annotations: d.annotations, title: d.title || null,
+  };
+}
+
+/** The viewer page. `uri(file)` -> URL of a media/ file; `csp` the Content-Security-Policy; `nonce` for the scripts. */
+function viewerHtml(uri, csp, nonce) {
+  return `<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link href="${uri('viewer.css')}" rel="stylesheet">
+<title>IQ Viewer</title>
+</head><body>
+<div id="app">
+  <header id="toolbar">
+    <div id="info"></div>
+    <div id="controls">
+      <label>FFT <select id="fft"></select></label>
+      <label>Window <select id="window"></select></label>
+      <label title="Sparse: 32 adjacent frames per row (fast overview). Full: every sample. Auto: full when the view is small enough.">Detail
+        <select id="detail"><option value="auto">auto</option><option value="sparse">sparse</option><option value="full">full</option></select></label>
+      <label title="Each waterfall row: mean power of its frames, or their per-bin peak (shows short bursts)">Row
+        <select id="rowmode"><option value="mean">mean</option><option value="peak">peak</option></select></label>
+      <label>Colour <select id="colormap"><option>nightfire</option><option>turbo</option><option>viridis</option><option>inferno</option><option>gray</option></select></label>
+      <label title="Colour range, dBFS">Range <input id="dbmin" type="number" step="1"> to <input id="dbmax" type="number" step="1"></label>
+      <button id="autorange" title="Fit the colour range to the current view">Auto</button>
+      <label title="Time axis: seconds from the start, or wall-clock UTC (needs the recording's start time)">Time
+        <select id="timeaxis"><option value="rel">relative</option><option value="utc">UTC</option></select></label>
+      <label title="Whole-recording overview map (drag the box to move around)"><input id="overviewToggle" type="checkbox" checked> Overview</label>
+      <label><input id="annot" type="checkbox" checked> Annotations</label>
+      <button id="candload" title="Show a candidates JSON file (boxes from a detector or any tool; see the README) over the waterfall">Candidates…</button>
+      <button id="meta" title="Set sample rate / centre frequency / datatype">Metadata…</button>
+    </div>
+    <div id="spectools">
+      <span class="grp">Traces</span>
+      <label title="The spectrum line at the playhead"><input id="livetrace" type="checkbox" checked> Live</label>
+      <label title="Exponential average of the live lines (video averaging), in linear power"><input id="avgtrace" type="checkbox" checked> Average</label>
+      <select id="avgdepth" title="Averaging depth: each new line weighs 1/N"></select>
+      <label><input id="peakhold" type="checkbox"> Max hold</label>
+      <label><input id="minhold" type="checkbox"> Min hold</label>
+      <span class="sep"></span>
+      <span class="grp">Reference</span>
+      <button id="reffreeze" title="Keep the current trace (average if shown) as the reference (R)">Freeze</button>
+      <button id="refclear">Clear</button>
+      <label title="Plot live (or average) minus the reference, in dB"><input id="refdiff" type="checkbox" disabled> Live − ref</label>
+      <span class="sep"></span>
+      <span class="grp">Mask</span>
+      <button id="masklearn" title="Per-frequency peak of the visible waterfall + margin: mark a quiet stretch as the baseline">Learn from view</button>
+      <button id="maskflat" title="Flat at the trace's median level + margin">Flat</button>
+      <label title="Margin above the baseline">+<input id="maskmargin" type="number" step="1" value="6"> dB</label>
+      <label title="Drag points; click to add; right- or Alt-click to delete"><input id="maskedit" type="checkbox" disabled> Edit</label>
+      <button id="maskclear" disabled>Clear</button>
+      <button id="maskscan" class="primary" disabled title="Scan the whole recording for energy above the mask">Find new energy</button>
+      <span id="maskinfo"></span>
+    </div>
+  </header>
+  <main id="plots">
+    <canvas id="dbaxis" class="axis"></canvas>
+    <div id="specwrap"><canvas id="spec"></canvas>
+      <div id="markpanel" hidden>
+        <div class="head"><span>Markers &amp; bands</span><button id="peakmarker" title="Marker on the strongest point in view (P)">Peak</button><button id="clearmarks" title="Remove all markers">Clear</button></div>
+        <table id="marktable"></table>
+      </div>
+    </div><div></div>
+    <div class="corner" id="fftinfo"></div><canvas id="faxis" class="axis"></canvas><div class="corner">dBFS</div>
+    <canvas id="taxis" class="axis"></canvas>
+    <div id="wfwrap"><canvas id="wf"></canvas><canvas id="overlay" tabindex="0"></canvas>
+      <canvas id="minimap" title="Whole recording: drag the box, or click to centre the view there"></canvas>
+      <div id="selpanel" hidden>
+        <div id="seltext" class="grid"></div>
+        <div id="selmeasure" class="grid"></div>
+        <div class="row"><button id="selzoom">Zoom</button><button id="selplay">Play</button><button id="seltd" title="Power, I/Q and constellation of the box (T)">Time / IQ</button><button id="sellabel" title="Name this frequency span as a band label (L)">Label…</button></div>
+        <div class="row" id="labelrow" hidden><input id="labeltext" type="text" placeholder="band name" maxlength="40"><button id="labelok">Add</button></div>
+        <div class="row"><button id="selextract" class="primary" title="Extract the box to a narrowband SigMF file (X)">Extract…</button><button id="selcopy" title="Copy the box as a candidates-file entry (JSON)">Copy candidate</button><button id="selclear" title="Clear selection (Esc)">✕</button></div>
+      </div>
+      <div id="eventpanel" hidden>
+        <div class="head"><span id="eventtitle">New energy</span><label><input id="eventshow" type="checkbox" checked> boxes</label><button id="eventclose" title="Hide the list (the boxes stay)">✕</button></div>
+        <table id="eventtable"></table>
+      </div>
+      <div id="candpanel" hidden>
+        <div class="head"><span id="candtitle">Candidates</span><select id="candfilter" title="Show only candidates with this label" hidden></select><label><input id="candshow" type="checkbox" checked> boxes</label><label title="Write each box's id on the waterfall"><input id="candids" type="checkbox" checked> ids</label><button id="candextract" title="Extract every listed candidate (the current filter) to SigMF files in one folder">Extract all…</button><button id="candreload" title="Load another file">Load…</button><button id="candclear" title="Remove the candidates from this recording">Clear</button><button id="candclose" title="Hide the list (the boxes stay)">✕</button></div>
+        <div id="candnotes"></div>
+        <table id="candtable"></table>
+      </div>
+      <div id="status"></div>
+    </div>
+    <canvas id="cbar" class="axis"></canvas>
+  </main>
+  <footer id="transport">
+    <button id="play" title="Play / pause (Space)">▶</button>
+    <button id="rewind" title="To start (Home)">⏮</button>
+    <span id="clock">0.000 s</span>
+    <input id="scrub" type="range" min="0" max="100000" value="0" aria-label="Playback position">
+    <label>Speed <select id="speed"></select></label>
+    <label title="Scroll the view to keep the playhead in sight (F)"><input id="follow" type="checkbox" checked> Follow</label>
+    <span id="viewspan" title="Visible time span × frequency span"></span>
+    <span id="readout"></span>
+  </footer>
+  <section id="tdpanel" hidden>
+    <div class="head"><span id="tdtitle">Time domain</span><span id="tdnote"></span><button id="tdclose" title="Close (Esc)">✕</button></div>
+    <div class="body">
+      <div class="col"><div class="lbl">Band power (dBFS) over the box</div><canvas id="tdpower"></canvas>
+        <div class="lbl">I (blue) / Q (orange) <span id="tdiqnote"></span></div><canvas id="tdiq"></canvas></div>
+      <div class="col const"><div class="lbl">Constellation (I/Q density, raw)</div><canvas id="tdconst"></canvas></div>
+    </div>
+  </section>
+</div>
+<script nonce="${nonce}" src="${uri('colormaps.js')}"></script>
+<script nonce="${nonce}" src="${uri('panels.js')}"></script>
+<script nonce="${nonce}" src="${uri('viewer.js')}"></script>
+</body></html>`;
+}
+
+module.exports = { ViewerSession, viewerHtml };
