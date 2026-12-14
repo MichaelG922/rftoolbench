@@ -195,3 +195,29 @@ test('SampleReader shares a lock between readers without deadlocking', () => {
   assert.strictEqual(Atomics.load(lock.array, 0), 0, 'released after each read');
   a.close(); a.close(); b.close(); // closing twice is harmless
 });
+
+test('persistFrames counts every frame: a burst on a quarter of the time shows as two levels, not an average', () => {
+  const { persistFrames } = require('../src/dsp/spectrogram');
+  const fsHz = 1e6, n = 1 << 17, f = 250e3 - (1e6 / 256) * 7; // bin-centred at n = 256
+  const iq = tones(n, fsHz, [{ f, amp: 1 }]);
+  for (let t = 0; t < n; t++) if (t < n / 2 || t >= (3 * n) / 4) { iq[2 * t] = 0; iq[2 * t + 1] = 0; }
+  const dir = tmpdir(), p = path.join(dir, 'pburst_1Msps.cf32');
+  fs.writeFileSync(p, encode(iq, 'cf32_le'));
+  const d = describe(p), view = workerView(d), reader = new SampleReader(view);
+  const req = { t0: 0, t1: n / fsHz, f0: -5e5, f1: 5e5, cols: 256, fftSize: 256, window: 'hann', lo: -100, hi: 10, levels: 110 };
+  const whole = persistFrames(reader, view, { ...req, part: 0, of: 1 });
+  const cols = whole.plan.outCols, c = Math.round((f - whole.plan.freqLo) / whole.plan.colHz - 0.5);
+  assert.strictEqual(whole.frames, n / 256);
+  let sum = 0;
+  for (let l = 0; l < 110; l++) sum += whole.hist[l * cols + c];
+  assert.strictEqual(sum, n / 256, 'every frame counted once in the column');
+  // the tone's frames sit at ~0 dBFS (level 10, 1 dB per level from +10 dBFS), the silent ones at the bottom
+  const near0 = whole.hist[9 * cols + c] + whole.hist[10 * cols + c] + whole.hist[11 * cols + c];
+  assert.ok(Math.abs(near0 - n / 1024) <= 2, `frames near 0 dBFS: ${near0}`);
+  assert.ok(whole.hist[109 * cols + c] >= (3 * n) / 1024 - 2, 'silent frames at the bottom');
+  // parts add up to the whole
+  const parts = [0, 1, 2].map((part) => persistFrames(reader, view, { ...req, part, of: 3 }));
+  assert.strictEqual(parts.reduce((t, r) => t + r.frames, 0), whole.frames);
+  for (let k = 0; k < whole.hist.length; k++) assert.strictEqual(parts[0].hist[k] + parts[1].hist[k] + parts[2].hist[k], whole.hist[k]);
+  reader.close();
+});

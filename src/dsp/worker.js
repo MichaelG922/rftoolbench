@@ -4,7 +4,7 @@
 
 const { parentPort } = require('worker_threads');
 const { SampleReader } = require('../iq/reader');
-const { computeRows, computeSpectrum } = require('./spectrogram');
+const { computeRows, computeSpectrum, persistFrames } = require('./spectrogram');
 const { measureBox, timeDomain } = require('./analysis');
 const { audioPlan, audioChunk } = require('./demod');
 
@@ -39,6 +39,11 @@ parentPort.on('message', (msg) => {
     if (msg.type === 'timedomain') {
       const r = timeDomain(readerFor(msg.desc), msg.desc, msg.req);
       parentPort.postMessage({ id: msg.id, result: r }, [r.power.db.buffer, r.iq.i.buffer, r.iq.q.buffer]);
+      return;
+    }
+    if (msg.type === 'persist') {
+      const r = persistFrames(readerFor(msg.desc), msg.desc, msg.req, msg.req.maxFft);
+      parentPort.postMessage({ id: msg.id, result: r }, [r.hist.buffer]);
       return;
     }
     if (msg.type === 'audio') {

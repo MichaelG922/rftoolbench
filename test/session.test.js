@@ -192,3 +192,18 @@ test('audio: chunks stream back to back, cover the box, end with audioEnd; audio
   await s.handle({ type: 'audioStart', reqId: 3, t0: 0, t1: 0.1, f0: 0, f1: 0, mode: 'fm' });
   assert.match(of('error').pop().message, /no bandwidth/);
 });
+
+test('persist: the pool\'s parts are summed into one histogram', async (t) => {
+  const { s, of } = setup(t);
+  await s.handle({ type: 'persist', reqId: 7, t0: 0, t1: 0.1, f0: -5e5, f1: 5e5, cols: 200, fftSize: 512, window: 'hann', lo: -120, hi: 0, levels: 60 });
+  const [m] = of('persist');
+  assert.strictEqual(m.reqId, 7);
+  const frames = Math.floor((0.1 * 1e6) / 512);
+  assert.strictEqual(m.frames, frames);
+  const cols = m.plan.outCols;
+  for (const c of [0, Math.floor(cols / 2), cols - 1]) {
+    let n = 0;
+    for (let l = 0; l < 60; l++) n += m.hist[l * cols + c];
+    assert.strictEqual(n, frames, `column ${c}`);
+  }
+});

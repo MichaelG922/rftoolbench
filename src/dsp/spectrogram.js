@@ -141,6 +141,40 @@ function computeSpectrum(reader, desc, req, maxFft) {
   return { plan: p, mean, peak };
 }
 
+const PERSIST_FRAME_BUDGET = 65536; // frames per persistence request; a longer span takes this many, evenly spaced
+
+/** Persistence over every FFT frame: req {t0, t1, f0, f1, cols, fftSize, window, lo, hi (dBFS), levels, part, of} -> the frames
+ *  of [t0, t1) back to back (or PERSIST_FRAME_BUDGET of them evenly spaced), this call taking share `part` of `of`, each frame's
+ *  pooled power per column binned by level: {plan (the spectrum's bins), hist (Uint32Array levels x cols, row 0 = hi), frames,
+ *  total (frames in the whole request)}. Parts sum to the whole. */
+function persistFrames(reader, desc, req, maxFft) {
+  const fs = desc.sampleRate;
+  const p = planView(desc, { ...req, t0: 0, t1: desc.sampleCount / fs, rows: 1, detail: 'sparse' }, maxFft);
+  const n = p.fftSize, cols = p.outCols, levels = Math.max(2, Math.min(1024, req.levels | 0)), scale = levels / (req.hi - req.lo);
+  const a = Math.max(0, Math.round(req.t0 * fs)), b = Math.min(desc.sampleCount, Math.round(req.t1 * fs));
+  const avail = Math.max(0, Math.floor((b - a) / n)), total = Math.min(avail, PERSIST_FRAME_BUDGET);
+  const of = Math.max(1, req.of | 0), part = Math.max(0, Math.min(of - 1, req.part | 0));
+  const j0 = Math.floor((total * part) / of), j1 = Math.floor((total * (part + 1)) / of);
+  const hist = new Uint32Array(levels * cols), s = new Scratch();
+  s.ensure(n, cols);
+  const ref = windowFor(p.window, n).sum ** 2, step = avail / Math.max(1, total);
+  let block = null;
+  for (let j = j0; j < j1;) {
+    // back to back frames are read 64 at a time; spaced ones one by one
+    const g = step === 1 ? Math.min(64, j1 - j) : 1, start = a + Math.floor(j * step) * n;
+    block = reader.read(start, g * n, block);
+    for (let q = 0; q < g; q++) {
+      framePower(reader, p, start + q * n, s, block.subarray(2 * q * n, 2 * (q + 1) * n));
+      for (let c = 0; c < cols; c++) {
+        const v = 10 * Math.log10(s.pw[c] / ref + 1e-30);
+        hist[Math.min(levels - 1, Math.max(0, Math.floor((req.hi - v) * scale))) * cols + c]++;
+      }
+    }
+    j += g;
+  }
+  return { plan: p, hist, frames: j1 - j0, total };
+}
+
 /** The view's rows coarse to fine: every 64th row, then every 16th, 4th, and the rest, each pass top to bottom -- the whole span
  *  shows (nearest-row filled, in the webview) after the first pass, then sharpens. -> array of passes, each an array of rows. */
 function rowPasses(rows) {
@@ -154,4 +188,4 @@ function rowPasses(rows) {
   return passes;
 }
 
-module.exports = { planView, computeRows, computeSpectrum, rowPasses };
+module.exports = { planView, computeRows, computeSpectrum, persistFrames, rowPasses, PERSIST_FRAME_BUDGET };

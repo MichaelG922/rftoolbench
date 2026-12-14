@@ -69,6 +69,7 @@ class ViewerSession {
       else if (msg.type === 'measure' || msg.type === 'timedomain') await this.analyse(msg);
       else if (msg.type === 'maskScan') await this.maskScan(msg);
       else if (msg.type === 'maskScanCancel') this.pool.bump(this.scanChannel);
+      else if (msg.type === 'persist') await this.persist(msg);
       else if (msg.type === 'audioStart') await this.audio(msg);
       else if (msg.type === 'audioPos') { if (msg.reqId === this.audioId) this.audioPlayed = msg.t; }
       else if (msg.type === 'audioStop') { if (!msg.reqId || msg.reqId === this.audioId) this.audioId = 0; }
@@ -189,6 +190,22 @@ class ViewerSession {
     if (desc.missing.length) return;
     const r = await this.pool.spectrum(formats.workerView(desc), msg, this.options.maxFft());
     this.post({ type: 'spectrum', reqId: msg.reqId, t: msg.t, plan: r.plan, mean: r.mean, peak: r.peak });
+  }
+
+  /** Persistence over every FFT frame of msg's span (spectrogram.persistFrames), split across the pool and summed.
+   *  -> 'persist' {reqId, plan, hist, levels, lo, hi, frames, sampled (the span had more frames than were counted)}. */
+  async persist(msg) {
+    const desc = this.getDesc();
+    if (desc.missing.length) return;
+    this.persistId = msg.reqId;
+    const view = formats.workerView(desc), of = this.pool.size, req = { ...msg, maxFft: this.options.maxFft() };
+    const parts = await Promise.all(Array.from({ length: of }, (_, part) => this.pool.analyse('persist', view, { ...req, part, of })));
+    if (this.persistId !== msg.reqId || parts.some((r) => !r)) return; // superseded while computing
+    const hist = parts[0].hist;
+    for (const r of parts.slice(1)) for (let k = 0; k < hist.length; k++) hist[k] += r.hist[k];
+    const frames = parts.reduce((t, r) => t + r.frames, 0);
+    const avail = Math.floor(((msg.t1 - msg.t0) * desc.sampleRate) / parts[0].plan.fftSize);
+    this.post({ type: 'persist', reqId: msg.reqId, plan: parts[0].plan, hist, levels: msg.levels, lo: msg.lo, hi: msg.hi, frames, sampled: avail > frames });
   }
 
   dispose() {

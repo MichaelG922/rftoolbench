@@ -120,8 +120,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
   - A blue averaged trace over a white live one. The average is exponential in linear power, each new line weighing 1/N;
     the depth menu sets N, from 2 to 128.
   - *Max hold* (orange) and *Min hold* (cyan) are optional.
-  - *Persistence* draws, behind the traces, how often each level occurred at each frequency over the visible waterfall rows
-    (hot = often), as a real-time analyser's density display does. A weak burst that an average hides, or two signals
+  - *Persistence* draws, behind the traces, how often each level occurred at each frequency over the visible time span
+    (hot = often), as a real-time analyser's density display does. The workers count every FFT frame in the view (up to
+    65,536, evenly spaced beyond that); while they work, the waterfall rows stand in. A weak burst that an average hides, or two signals
     sharing a frequency at different levels, stand out as separate bands.
   - Markers, mask and reference work from the average when it's shown, else the live line.
 - **Reference:**

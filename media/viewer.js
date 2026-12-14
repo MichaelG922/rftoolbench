@@ -458,7 +458,55 @@
   const persistCache = { key: '', canvas: null }, occCache = { key: '', occ: null };
   /** The visible waterfall's rows as a density image behind the traces: per frequency column, how often each level occurred.
    *  Levels are moved to the spectrum's bin width (the waterfall may be computed at another), like the reference trace. */
+  // Every FFT frame of the view, counted by the workers (session.persist). Until it arrives for the current view, the waterfall
+  // rows stand in: each of those is already an average of many frames, so short bursts read lower than they are.
+  const pframes = { want: '', key: '', reqId: 0, msg: null, timer: 0, canvas: null, drawn: '' };
+  function persistImage(hist, cols, levels, max, cv) {
+    cv.width = cols; cv.height = levels;
+    const c2 = cv.getContext('2d'), img = c2.createImageData(cols, levels), px = new Uint32Array(img.data.buffer);
+    const lt = Math.log1p(max || 1);
+    for (let k = 0; k < hist.length; k++) px[k] = hist[k] ? (lut[Math.min(255, 30 + Math.floor((Math.log1p(hist[k]) / lt) * 225))] & 0x00ffffff) | 0xd0000000 : 0;
+    c2.putImageData(img, 0, 0);
+  }
   function drawPersistence(c, w, h, lo, hi) {
+    const levels = Math.max(32, Math.min(256, Math.round(h / 2)));
+    const want = [view.t0, view.t1, view.f0, view.f1, canvases.spec.width, ui.fft, ui.window, lo, hi, levels].join(':');
+    if (pframes.msg && pframes.key === want) {
+      const m = pframes.msg, cols = m.plan.outCols;
+      if (pframes.drawn !== `${want}:${ui.colormap}`) {
+        let max = 0;
+        for (let k = 0; k < m.hist.length; k++) if (m.hist[k] > max) max = m.hist[k];
+        persistImage(m.hist, cols, m.levels, max, pframes.canvas || (pframes.canvas = document.createElement('canvas')));
+        pframes.drawn = `${want}:${ui.colormap}`;
+      }
+      const x0 = fToX(m.plan.freqLo, w), x1 = fToX(m.plan.freqLo + cols * m.plan.colHz, w), dpr = devicePixelRatio || 1;
+      c.imageSmoothingEnabled = false;
+      c.drawImage(pframes.canvas, x0, 0, x1 - x0, h);
+      const label = `persistence · ${m.frames.toLocaleString()} FFT frames${m.sampled ? ' (evenly spaced)' : ''}`;
+      c.font = `${10 * dpr}px ${fontFamily()}`; c.textAlign = 'left'; c.textBaseline = 'bottom';
+      c.fillStyle = 'rgba(0, 0, 0, 0.7)'; c.fillRect(2 * dpr, h - 17 * dpr, c.measureText(label).width + 8 * dpr, 15 * dpr);
+      c.fillStyle = 'rgba(255, 255, 255, 0.85)'; c.fillText(label, 6 * dpr, h - 4 * dpr);
+      return;
+    }
+    if (pframes.want !== want) { // ask for it once the view has settled
+      pframes.want = want;
+      clearTimeout(pframes.timer);
+      pframes.timer = setTimeout(() => {
+        if (!ui.persist || !info || info.missing.length) return;
+        vscode.postMessage({ type: 'persist', reqId: ++pframes.reqId, t0: view.t0, t1: view.t1, f0: view.f0, f1: view.f1, cols: canvases.spec.width, fftSize: ui.fft, window: ui.window, lo, hi, levels });
+        pframes.pending = want;
+      }, 300);
+    }
+    drawRowPersistence(c, w, h, lo, hi);
+  }
+  function onPersist(msg) {
+    if (msg.reqId !== pframes.reqId) return;
+    pframes.msg = { ...msg, hist: toArray(msg.hist, Uint32Array) };
+    pframes.key = pframes.pending;
+    pframes.drawn = '';
+    dirty.spec = true;
+  }
+  function drawRowPersistence(c, w, h, lo, hi) {
     const im = cur && cur.count ? cur : prev;
     if (!im || !im.count || !spec.plan) return;
     const p = im.plan, shift = 10 * Math.log10(spec.plan.binHz / p.binHz), levels = Math.max(32, Math.min(256, Math.round(h / 2)));
@@ -466,12 +514,7 @@
     if (persistCache.key !== key) {
       const data = ui.rowmode === 'peak' ? im.peak : im.mean;
       const d = SignalMath.persistence(data, im.rows, im.cols, lo - shift, hi - shift, levels, (r) => im.have[r] === 1);
-      const cv = persistCache.canvas || (persistCache.canvas = document.createElement('canvas'));
-      cv.width = im.cols; cv.height = levels;
-      const c2 = cv.getContext('2d'), img = c2.createImageData(im.cols, levels), px = new Uint32Array(img.data.buffer);
-      const lt = Math.log1p(d.max || 1);
-      for (let k = 0; k < d.hist.length; k++) px[k] = d.hist[k] ? (lut[Math.min(255, 30 + Math.floor((Math.log1p(d.hist[k]) / lt) * 225))] & 0x00ffffff) | 0xd0000000 : 0;
-      c2.putImageData(img, 0, 0);
+      persistImage(d.hist, im.cols, levels, d.max, persistCache.canvas || (persistCache.canvas = document.createElement('canvas')));
       persistCache.key = key;
     }
     const x0 = fToX(p.freqLo, w), x1 = fToX(p.freqLo + im.cols * p.colHz, w);
@@ -1716,6 +1759,7 @@
       case 'rows': onRows(msg); break;
       case 'viewDone': if (cur && cur.viewId === msg.viewId) { cur.done = true; prev = null; status(); dirty.wf = true; } break;
       case 'spectrum': onSpectrum(msg); break;
+      case 'persist': onPersist(msg); break;
       case 'overviewPlan': case 'overviewRows': case 'overviewDone': onOverview(msg); break;
       case 'measureResult': onMeasure(msg); break;
       case 'timedomainResult': onTimeDomain(msg); break;

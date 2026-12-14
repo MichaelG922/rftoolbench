@@ -10,7 +10,8 @@
 - **External tools:** `rftoolbench.tools` commands run on the selected box (extracted to a temporary SigMF) in a terminal.
 - **Listen:** FM, AM, USB and LSB demodulation of the selected box, streamed from the worker pool to Web Audio; the playhead
   follows the audio.
-- **Persistence spectrum:** how often each level occurs at each frequency over the visible waterfall, behind the traces.
+- **Persistence spectrum:** how often each level occurs at each frequency over the visible span, behind the traces, counted
+  over every FFT frame by the worker pool.
 - **Occupancy:** the share of time each frequency is above the mask, with its mean.
 - Keyboard and mouse shortcut overlay: press **?** or the *?* toolbar button. A first-run tip points to it.
 - A clear error page, with likely fixes, *Try again* and *Reopen with…*, when a recording cannot be read (before: a bare
