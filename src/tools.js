@@ -54,4 +54,22 @@ function variables(done, candidate, desc) {
   };
 }
 
-module.exports = { quote, expand, validateTools, variables, PLACEHOLDERS };
+const fs = require('fs');
+const path = require('path');
+const TEMP_PREFIX = 'rftoolbench-tool-';
+const TEMP_MAX_AGE_MS = 24 * 3600 * 1000;
+
+/** Removes this extension's tool folders under `tmp` older than TEMP_MAX_AGE_MS (a tool may still be reading a newer one). */
+function cleanTemp(tmp, now = Date.now()) {
+  let removed = 0;
+  for (const name of fs.readdirSync(tmp)) {
+    if (!name.startsWith(TEMP_PREFIX)) continue;
+    const dir = path.join(tmp, name);
+    try {
+      if (now - fs.statSync(dir).mtimeMs > TEMP_MAX_AGE_MS) { fs.rmSync(dir, { recursive: true, force: true }); removed++; }
+    } catch { /* gone already, or not ours to remove */ }
+  }
+  return removed;
+}
+
+module.exports = { quote, expand, validateTools, variables, cleanTemp, PLACEHOLDERS, TEMP_PREFIX };

@@ -283,8 +283,12 @@ class IqEditorProvider {
     const tool = list.length === 1 ? list[0] : (await vscode.window.showQuickPick(
       list.map((t) => ({ label: t.name, detail: t.command, tool: t })), { title: 'Run which tool on the box?' }))?.tool;
     if (!tool) return;
+    try { // a typo in a placeholder: say so before spending an extraction on it
+      tools.expand(tool.command, Object.fromEntries(Object.keys(tools.PLACEHOLDERS).map((k) => [k, ''])));
+    } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: ${tool.name}: ${e.message}`); return; }
     const { desc, options } = this.extractSetup(document);
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rftoolbench-'));
+    tools.cleanTemp(os.tmpdir());
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), tools.TEMP_PREFIX));
     const outputBase = path.join(dir, extract.defaultStem(desc, candidate));
     let done, command;
     try {
