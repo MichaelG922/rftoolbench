@@ -129,7 +129,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 1px s
 
 /* time domain / constellation window */
 #tdpanel {
-  position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%); width: min(1100px, calc(100vw - 32px)); height: min(420px, 55vh);
+  position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%); width: min(1100px, calc(100vw - 32px)); height: min(480px, 62vh);
   display: flex; flex-direction: column; z-index: 5;
   background: var(--vscode-editorWidget-background, #1e1e24); border: 1px solid var(--vscode-editorWidget-border, #454545);
   border-radius: 4px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
@@ -143,6 +143,13 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 1px s
 #tdpanel .col.const { flex: 0 0 auto; width: min(34%, 340px); }
 #tdpanel .lbl { font-size: 11px; color: var(--axis-fg); margin: 2px 0; }
 #tdpower { cursor: pointer; }
+#tdiq { cursor: crosshair; }
+#tdpanel .tdtools { display: flex; flex-wrap: wrap; gap: 3px 8px; align-items: center; }
+#tdpanel .tdtools select, #tdpanel .tdtools button, #tdpanel .tdtools input { font-size: 11px; padding: 0 3px; }
+#tdbaud { width: 84px; }
+#tdsyms { width: 40px; }
+#tdbaudnote { color: #ffd166; }
+#tdrightnote { min-height: 1.3em; }
 #tdpanel canvas { flex: 1; min-height: 0; width: 100%; background: var(--plot-bg); display: block; }
 #viewspan { font-variant-numeric: tabular-nums; color: var(--axis-fg); white-space: nowrap; }
 

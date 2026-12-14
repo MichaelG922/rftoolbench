@@ -1,0 +1,234 @@
+'use strict';
+// Signal-identification maths for the Time / IQ window, on the band-limited baseband I/Q the host sends (analysis.timeDomain):
+//   derived    amplitude, instantaneous frequency and unwrapped phase against time (Inspectrum-style views)
+//   lineSpectrum  spectra of nonlinear transforms that turn hidden periodicities into spectral lines:
+//                 |x|^2 -> the symbol rate of PSK / QAM / ASK; |d(freq)/dt| -> the symbol rate of FSK;
+//                 x^2, x^4, x^8 -> a carrier line at 2, 4, 8 x the offset for BPSK, QPSK, 8PSK (the modulation order hint)
+//   estimateSymbolRate  the strongest such line
+//   eye        a 2-symbol-wide density image of a series folded at the symbol rate
+//   ccdf       how often the instantaneous power exceeds its average by x dB (and the peak-to-average ratio)
+// Pure functions of arrays: the webview loads this file as a script (window.SignalMath); the tests run it in a vm.
+(function (root) {
+  const TAU = 2 * Math.PI;
+
+  /** In-place radix-2 complex FFT (Float64Arrays, length a power of two). */
+  function fft(re, im) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1, ang = -TAU / size, wr0 = Math.cos(ang), wi0 = Math.sin(ang);
+      for (let start = 0; start < n; start += size) {
+        let wr = 1, wi = 0;
+        for (let k = 0; k < half; k++) {
+          const a = start + k, b = a + half;
+          const xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
+          re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+          const t = wr * wr0 - wi * wi0; wi = wr * wi0 + wi * wr0; wr = t;
+        }
+      }
+    }
+  }
+
+  const prevPow2 = (x) => 2 ** Math.floor(Math.log2(Math.max(1, x)));
+
+  /** iq {i, q, rate, t0} -> {amp, freq (Hz), phase (rad, unwrapped)}: Float32Arrays of the same length (freq[0] = freq[1]). */
+  function derived(iq) {
+    const { i: I, q: Q, rate } = iq, n = I.length;
+    const amp = new Float32Array(n), freq = new Float32Array(n), phase = new Float32Array(n);
+    let unwrapped = 0;
+    for (let k = 0; k < n; k++) {
+      amp[k] = Math.hypot(I[k], Q[k]);
+      if (k === 0) { unwrapped = Math.atan2(Q[0], I[0]); phase[0] = unwrapped; continue; }
+      // angle of x[k] conj(x[k-1]): the phase step, free of wrapping
+      const d = Math.atan2(Q[k] * I[k - 1] - I[k] * Q[k - 1], I[k] * I[k - 1] + Q[k] * Q[k - 1]);
+      unwrapped += d;
+      phase[k] = unwrapped;
+      freq[k] = (d * rate) / TAU;
+    }
+    if (n > 1) freq[0] = freq[1];
+    return { amp, freq, phase };
+  }
+
+  const KINDS = {
+    env: 'power envelope |x|²: symbol rate of PSK, QAM, ASK',
+    fsk: 'frequency transitions |Δf|: symbol rate of FSK',
+    x2: 'x²: carrier line at 2 × offset for BPSK',
+    x4: 'x⁴: carrier line at 4 × offset for QPSK',
+    x8: 'x⁸: carrier line at 8 × offset for 8PSK',
+  };
+
+  /** Spectrum of a transform of `iq` (kind: env | fsk | x2 | x4 | x8), averaged over segments of up to `maxFft` points with a Hann
+   *  window and the mean removed (so DC does not swamp the lines). -> {kind, freqs: Float64Array (Hz, ascending), db: Float32Array,
+   *  binHz, peak: {freq, db, prominence (dB over the median)} | null}. env / fsk are real, so only 0..rate/2 is returned and the
+   *  lowest bins (below minHz, default 4 bins) are skipped for the peak; x^n are complex and cover -rate/2..rate/2. */
+  function lineSpectrum(iq, kind, { maxFft = 65536, minHz = null } = {}) {
+    const { i: I, q: Q, rate } = iq, n = I.length;
+    if (!KINDS[kind]) throw new Error(`unknown line spectrum ${kind}`);
+    const re = new Float64Array(n), im = new Float64Array(n);
+    if (kind === 'env') for (let k = 0; k < n; k++) re[k] = I[k] * I[k] + Q[k] * Q[k];
+    else if (kind === 'fsk') {
+      const { freq } = derived(iq);
+      for (let k = 1; k < n; k++) re[k] = Math.abs(freq[k] - freq[k - 1]);
+    } else {
+      const p = +kind.slice(1);
+      let peak = 1e-30;
+      for (let k = 0; k < n; k++) {
+        const m = Math.hypot(I[k], Q[k]), a = Math.atan2(Q[k], I[k]) * p, mp = m ** p;
+        re[k] = mp * Math.cos(a); im[k] = mp * Math.sin(a);
+        if (mp > peak) peak = mp;
+      }
+      for (let k = 0; k < n; k++) { re[k] /= peak; im[k] /= peak; } // keep x^8 of small signals in range
+    }
+    let mr = 0, mi = 0, ms = 0;
+    for (let k = 0; k < n; k++) { mr += re[k]; mi += im[k]; ms += re[k] * re[k] + im[k] * im[k]; }
+    mr /= n; mi /= n; ms /= n;
+    let vr = 0;
+    for (let k = 0; k < n; k++) { re[k] -= mr; im[k] -= mi; vr += re[k] * re[k] + im[k] * im[k]; }
+    // a transform that is constant but for float rounding (the envelope of FM, |Δf| of a tone) has no lines, only rounding noise
+    // (|Δf| is judged against the sample rate: frequency steps under 1e-4 of it are rounding, not transitions)
+    const flat = kind === 'fsk' ? Math.sqrt(ms) < 1e-4 * rate : vr / n <= 1e-7 * Math.max(ms, 1e-30);
+
+    const N = Math.max(16, Math.min(prevPow2(maxFft), prevPow2(n)));
+    const segs = Math.max(1, Math.floor(n / N));
+    const acc = new Float64Array(N), sr = new Float64Array(N), si = new Float64Array(N);
+    const w = new Float64Array(N);
+    for (let k = 0; k < N; k++) w[k] = 0.5 - 0.5 * Math.cos((TAU * k) / N);
+    for (let s = 0; s < segs; s++) {
+      const o = segs === 1 ? Math.max(0, Math.floor((n - N) / 2)) : Math.floor((s * (n - N)) / Math.max(1, segs - 1));
+      for (let k = 0; k < N; k++) {
+        const j = o + k;
+        sr[k] = j < n ? re[j] * w[k] : 0; si[k] = j < n ? im[j] * w[k] : 0;
+      }
+      fft(sr, si);
+      for (let k = 0; k < N; k++) acc[k] += sr[k] * sr[k] + si[k] * si[k];
+    }
+    const binHz = rate / N, real = kind === 'env' || kind === 'fsk';
+    const count = real ? N / 2 + 1 : N;
+    const freqs = new Float64Array(count), db = new Float32Array(count);
+    for (let j = 0; j < count; j++) {
+      const k = real ? j : (j + N / 2) % N; // complex: shift so frequencies ascend from -rate/2
+      freqs[j] = real ? j * binHz : (j - N / 2) * binHz;
+      db[j] = 10 * Math.log10(acc[k] / segs + 1e-30);
+    }
+    // the line: the strongest bin; for env / fsk the lowest local maximum within 6 dB of it instead, since a train of sharp
+    // transitions puts nearly equal lines at every harmonic of the symbol rate and the fundamental is the one wanted
+    const skip = real ? Math.max(4, Math.ceil((minHz || 0) / binHz)) : 0;
+    let best = -1;
+    for (let j = skip; j < count; j++) if (best < 0 || db[j] > db[best]) best = j;
+    if (real && best >= 0) {
+      for (let j = skip + 1; j < best; j++) {
+        if (db[j] >= db[best] - 6 && db[j] >= db[j - 1] && db[j] >= db[j + 1]) { best = j; break; }
+      }
+    }
+    let peak = null;
+    if (best >= 0 && !flat) {
+      const sorted = Float32Array.from(db.subarray(skip)).sort(), median = sorted[sorted.length >> 1];
+      let delta = 0;
+      if (best > 0 && best < count - 1) {
+        const a = db[best - 1], b = db[best], c = db[best + 1], den = a - 2 * b + c;
+        if (den < 0) delta = Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den));
+      }
+      peak = { freq: freqs[best] + delta * binHz, db: db[best], prominence: db[best] - median };
+    }
+    return { kind, freqs, db, binHz, peak, label: KINDS[kind] };
+  }
+
+  /** The symbol rate as the most prominent line of the env and fsk spectra. -> {rate, kind, prominence} or null when neither line
+   *  stands at least `minProminence` dB over its spectrum's median (no periodic symbol structure found). */
+  function estimateSymbolRate(iq, { minProminence = 10, maxFft = 65536 } = {}) {
+    let best = null;
+    for (const kind of ['env', 'fsk']) {
+      const s = lineSpectrum(iq, kind, { maxFft });
+      if (s.peak && s.peak.prominence >= minProminence && (!best || s.peak.prominence > best.prominence)) {
+        best = { rate: s.peak.freq, kind, prominence: s.peak.prominence };
+      }
+    }
+    return best;
+  }
+
+  /** Symbol timing: the time (s from series[0], within the first symbol) at which `series` sampled once per symbol carries the
+   *  most energy -- the maximum-energy timing estimate. For the amplitude of PSK / QAM leave `centred` false: |x| is largest at the
+   *  middle of a filtered symbol and dips at transitions. For FSK frequency set it: the spread about the centre frequency is
+   *  largest on the symbols' flat tops. Tested at `phases` points across the symbol. */
+  function symbolPhase(series, rate, symRate, { centred = false, phases = 32 } = {}) {
+    const n = series.length, sps = rate / symRate;
+    if (!(symRate > 0) || n < 2 * sps) return 0;
+    let mean = 0;
+    if (centred) { for (let k = 0; k < n; k++) mean += series[k]; mean /= n; }
+    let best = 0, bestE = -1;
+    for (let j = 0; j < phases; j++) {
+      const ph = (j / phases) * sps;
+      let e = 0, c = 0;
+      for (let p = ph; p < n - 1; p += sps) { // linear interpolation between samples
+        const k = Math.floor(p), u = p - k, v = series[k] * (1 - u) + series[k + 1] * u - mean;
+        e += v * v; c++;
+      }
+      if (c && e / c > bestE) { bestE = e / c; best = ph; }
+    }
+    return best / rate;
+  }
+
+  /** Folds `series` (sampled at `rate`) at symbol rate `symRate`, starting at time offset `offset` (s from series[0]), into a
+   *  density image `width` x `height` spanning two symbols horizontally and [lo, hi] vertically (default: the 0.5 / 99.5
+   *  percentiles, padded). Consecutive samples are joined by line segments, so a slowly sampled eye still shows its traces.
+   *  -> {hist: Uint32Array(width * height), width, height, lo, hi, max, traces}. */
+  function eye(series, rate, symRate, offset = 0, { width = 256, height = 160, lo = null, hi = null } = {}) {
+    const n = series.length, sps = rate / symRate;
+    if (!(symRate > 0) || !(rate > 0) || !n) throw new Error('eye: needs samples and a positive symbol rate');
+    if (lo === null || hi === null) {
+      const s = Float32Array.from(series).sort();
+      const a = s[Math.floor(0.005 * (n - 1))], b = s[Math.floor(0.995 * (n - 1))], pad = 0.08 * Math.max(1e-12, b - a);
+      lo = a - pad; hi = b + pad;
+    }
+    const hist = new Uint32Array(width * height);
+    const pos = (k) => ((((k - offset * rate) / sps) % 2) + 2) % 2; // position within the 2-symbol window, 0..2
+    const yOf = (v) => Math.round(((hi - v) / (hi - lo)) * (height - 1));
+    let max = 0, traces = 0;
+    const plot = (x, y) => {
+      if (x < 0 || x >= width || y < 0 || y >= height) return;
+      const v = ++hist[y * width + x];
+      if (v > max) max = v;
+    };
+    for (let k = 0; k + 1 < n; k++) {
+      const p0 = pos(k), p1 = pos(k + 1);
+      if (p1 < p0) { traces++; continue; } // wraps: start a new trace
+      const x0 = (p0 / 2) * (width - 1), x1 = (p1 / 2) * (width - 1), y0 = yOf(series[k]), y1 = yOf(series[k + 1]);
+      const steps = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+      for (let s = 0; s < steps; s++) plot(Math.round(x0 + ((x1 - x0) * s) / steps), Math.round(y0 + ((y1 - y0) * s) / steps));
+    }
+    return { hist, width, height, lo, hi, max, traces };
+  }
+
+  /** Complementary cumulative distribution of instantaneous power relative to its mean. -> {points: [{db, prob}] (prob that the
+   *  power exceeds the average by db, ascending db), papr (peak over average, dB), at: {p10, p1, p01, p001} (dB exceeded with
+   *  probability 10 %, 1 %, 0.1 %, 0.01 %, or null when there are too few samples to say)}. */
+  function ccdf(iq, { points = 200 } = {}) {
+    const { i: I, q: Q } = iq, n = I.length;
+    const p = new Float64Array(n);
+    let mean = 0;
+    for (let k = 0; k < n; k++) { p[k] = I[k] * I[k] + Q[k] * Q[k]; mean += p[k]; }
+    mean /= n;
+    if (!(mean > 0)) return { points: [], papr: 0, at: { p10: null, p1: null, p01: null, p001: null } };
+    p.sort();
+    const dbAt = (prob) => (n * prob >= 10 ? 10 * Math.log10(p[Math.min(n - 1, Math.floor((1 - prob) * n))] / mean) : null);
+    const papr = 10 * Math.log10(p[n - 1] / mean);
+    const out = [];
+    const top = Math.max(0.1, papr);
+    for (let j = 0; j <= points; j++) {
+      const db = (top * j) / points, thr = mean * 10 ** (db / 10);
+      let lo = 0, hi = n; // first index with p > thr
+      while (lo < hi) { const m = (lo + hi) >> 1; if (p[m] > thr) hi = m; else lo = m + 1; }
+      const prob = (n - lo) / n;
+      if (prob <= 0) break;
+      out.push({ db, prob });
+    }
+    return { points: out, papr, at: { p10: dbAt(0.1), p1: dbAt(0.01), p01: dbAt(0.001), p001: dbAt(0.0001) } };
+  }
+
+  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, KINDS };
+})(typeof window !== 'undefined' ? window : globalThis);

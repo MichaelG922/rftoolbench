@@ -79,35 +79,145 @@
     cursor(g, f, opts.playT, tLo, tHi);
   }
 
-  /** iq: {t0, rate, i, q}; I and Q drawn as min/max envelopes per pixel column, so long windows still show their shape. */
-  function drawIQ(canvas, iq, opts) {
+  /** One or more series against time, each drawn as min/max envelopes per pixel column so long windows still show their shape.
+   *  series: [{data: Float32Array, colour}], all sampled at `rate` from `t0`. opts: {fmtT, fmtY (value, step) -> label, playT,
+   *  range: [tLo, tHi] (the visible span, default all), lo / hi (value range; default from the data, `symmetric` around 0),
+   *  grid: {symRate, offset (s)} symbol timing lines, span: [ta, tb] a highlighted drag}. Stores the time mapping in
+   *  canvas.dataset.map for the caller's mouse handling. */
+  function drawSeries(canvas, series, t0, rate, opts) {
     const g = setup(canvas);
-    const n = iq.i.length;
+    const n = series[0].data.length;
     if (!n) return;
-    let peak = 1e-12;
-    for (let k = 0; k < n; k++) peak = Math.max(peak, Math.abs(iq.i[k]), Math.abs(iq.q[k]));
-    const lim = peak * 1.1, tLo = iq.t0, tHi = iq.t0 + n / iq.rate;
-    const f = frame(g, -lim, lim, tLo, tHi, opts.fmtT, (v, s) => v.toFixed(Math.max(0, -Math.floor(Math.log10(s)))));
+    const tAll = [t0, t0 + n / rate], [tLo, tHi] = opts.range || tAll;
+    const a = Math.max(0, Math.floor((tLo - t0) * rate)), b = Math.min(n, Math.ceil((tHi - t0) * rate) + 1);
+    let lo = opts.lo, hi = opts.hi;
+    if (lo === undefined || hi === undefined) {
+      let mn = Infinity, mx = -Infinity;
+      for (const { data } of series) for (let k = a; k < b; k++) { if (data[k] < mn) mn = data[k]; if (data[k] > mx) mx = data[k]; }
+      if (!Number.isFinite(mn)) { mn = -1; mx = 1; }
+      if (opts.symmetric) { const m = Math.max(Math.abs(mn), Math.abs(mx), 1e-12) * 1.1; lo = -m; hi = m; } else {
+        const pad = 0.08 * Math.max(1e-12, mx - mn); lo = mn - pad; hi = mx + pad;
+      }
+    }
+    const f = frame(g, lo, hi, tLo, tHi, opts.fmtT, opts.fmtY || ((v, st) => v.toFixed(Math.max(0, -Math.floor(Math.log10(st))))));
     const { c, dpr } = g;
-    const cols = Math.max(1, Math.round(f.pw));
-    const yOf = (v) => f.y0 + f.ph / 2 - (v / lim) * (f.ph / 2);
-    for (const [arr, colour] of [[iq.i, 'rgba(47, 140, 255, 0.9)'], [iq.q, 'rgba(255, 159, 67, 0.8)']]) {
+    canvas.dataset.map = JSON.stringify({ x0: f.x0 / dpr, pw: f.pw / dpr, tLo, tHi });
+    const xOf = (t) => f.x0 + ((t - tLo) / (tHi - tLo)) * f.pw;
+    const yOf = (v) => f.y0 + f.ph - ((v - lo) / (hi - lo)) * f.ph;
+    if (opts.span) {
+      const xa = xOf(Math.min(...opts.span)), xb = xOf(Math.max(...opts.span));
+      c.fillStyle = 'rgba(255, 209, 102, 0.18)'; c.fillRect(xa, f.y0, Math.max(dpr, xb - xa), f.ph);
+    }
+    if (opts.grid && opts.grid.symRate > 0) {
+      const T = 1 / opts.grid.symRate, px = (T / (tHi - tLo)) * f.pw;
+      if (px >= 4 * dpr) {
+        c.strokeStyle = 'rgba(255, 209, 102, 0.35)'; c.lineWidth = dpr;
+        c.beginPath();
+        for (let k = Math.ceil((tLo - opts.grid.offset) / T); opts.grid.offset + k * T <= tHi; k++) {
+          const x = Math.round(xOf(opts.grid.offset + k * T)) + 0.5;
+          c.moveTo(x, f.y0); c.lineTo(x, f.y0 + f.ph);
+        }
+        c.stroke();
+      }
+    }
+    c.save();
+    c.beginPath(); c.rect(f.x0, f.y0, f.pw, f.ph); c.clip();
+    const cols = Math.max(1, Math.round(f.pw)), count = b - a;
+    for (const { data, colour } of series) {
       c.strokeStyle = colour; c.lineWidth = dpr;
       c.beginPath();
-      if (n <= cols * 2) {
-        for (let k = 0; k < n; k++) { const x = f.x0 + (k / Math.max(1, n - 1)) * f.pw, y = yOf(arr[k]); if (k === 0) c.moveTo(x, y); else c.lineTo(x, y); }
+      if (count <= cols * 2) {
+        for (let k = a; k < b; k++) { const x = xOf(t0 + k / rate), y = yOf(data[k]); if (k === a) c.moveTo(x, y); else c.lineTo(x, y); }
+        if (count <= cols / 6) { // few enough samples to mark each one
+          c.stroke(); c.fillStyle = colour;
+          for (let k = a; k < b; k++) c.fillRect(xOf(t0 + k / rate) - 1.5 * dpr, yOf(data[k]) - 1.5 * dpr, 3 * dpr, 3 * dpr);
+          continue;
+        }
       } else {
         for (let col = 0; col < cols; col++) {
-          const a = Math.floor((col * n) / cols), b = Math.max(a + 1, Math.floor(((col + 1) * n) / cols));
+          const ka = a + Math.floor((col * count) / cols), kb = Math.max(ka + 1, a + Math.floor(((col + 1) * count) / cols));
           let mn = Infinity, mx = -Infinity;
-          for (let k = a; k < b; k++) { if (arr[k] < mn) mn = arr[k]; if (arr[k] > mx) mx = arr[k]; }
+          for (let k = ka; k < kb; k++) { if (data[k] < mn) mn = data[k]; if (data[k] > mx) mx = data[k]; }
           const x = f.x0 + col + 0.5;
           c.moveTo(x, yOf(mx)); c.lineTo(x, yOf(mn) + 0.5);
         }
       }
       c.stroke();
     }
+    c.restore();
     cursor(g, f, opts.playT, tLo, tHi);
+  }
+
+  /** The old I/Q plot: I and Q symmetric around 0. */
+  function drawIQ(canvas, iq, opts) {
+    drawSeries(canvas, [{ data: iq.i, colour: 'rgba(47, 140, 255, 0.9)' }, { data: iq.q, colour: 'rgba(255, 159, 67, 0.8)' }], iq.t0, iq.rate, { ...opts, symmetric: true });
+  }
+
+  /** A density image (SignalMath.eye) in colour map `lut`, two symbols wide, with the symbol centre and edges marked. */
+  function drawEye(canvas, e, lut, fmtY) {
+    const g = setup(canvas);
+    const { c, dpr } = g;
+    const f = frame(g, e.lo, e.hi, 0, 2, (v) => (v === 0 ? '0' : `${v} T`), fmtY || ((v, st) => v.toFixed(Math.max(0, -Math.floor(Math.log10(st))))));
+    const img = c.createImageData(e.width, e.height), px = new Uint32Array(img.data.buffer), lt = Math.log1p(e.max || 1);
+    for (let k = 0; k < e.hist.length; k++) px[k] = e.hist[k] ? lut[Math.min(255, 40 + Math.floor((Math.log1p(e.hist[k]) / lt) * 215))] : 0xff080202;
+    const tmp = document.createElement('canvas');
+    tmp.width = e.width; tmp.height = e.height;
+    tmp.getContext('2d').putImageData(img, 0, 0);
+    c.imageSmoothingEnabled = true;
+    c.drawImage(tmp, f.x0, f.y0, f.pw, f.ph);
+    c.strokeStyle = 'rgba(255, 209, 102, 0.35)'; c.lineWidth = dpr;
+    c.beginPath();
+    for (const x of [0.5, 1, 1.5]) { const px2 = Math.round(f.x0 + (x / 2) * f.pw) + 0.5; c.moveTo(px2, f.y0); c.lineTo(px2, f.y0 + f.ph); }
+    c.stroke();
+  }
+
+  /** A line spectrum (SignalMath.lineSpectrum): level against frequency, the found line marked and labelled. */
+  function drawLines(canvas, s, fmtHz) {
+    const g = setup(canvas);
+    const { c, dpr } = g;
+    const n = s.db.length;
+    if (!n) return;
+    const sorted = Float32Array.from(s.db).sort();
+    const lo = sorted[Math.floor(0.05 * (n - 1))] - 3, hi = sorted[n - 1] + 6;
+    const fLo = s.freqs[0], fHi = s.freqs[n - 1];
+    const f = frame(g, lo, hi, fLo, fHi, (v, st) => fmtHz(v, st), (v) => `${Math.round(v)}`);
+    const xOf = (fr) => f.x0 + ((fr - fLo) / (fHi - fLo)) * f.pw, yOf = (v) => f.y0 + f.ph - ((Math.max(lo, v) - lo) / (hi - lo)) * f.ph;
+    const cols = Math.max(1, Math.round(f.pw));
+    c.beginPath();
+    for (let col = 0; col < cols; col++) { // max per pixel column: a one-bin line must survive the drawing
+      const ka = Math.floor((col * n) / cols), kb = Math.max(ka + 1, Math.floor(((col + 1) * n) / cols));
+      let mx = -Infinity;
+      for (let k = ka; k < kb; k++) if (s.db[k] > mx) mx = s.db[k];
+      const x = f.x0 + col + 0.5;
+      if (col === 0) c.moveTo(x, yOf(mx)); else c.lineTo(x, yOf(mx));
+    }
+    c.strokeStyle = '#2f8cff'; c.lineWidth = dpr; c.stroke();
+    if (s.peak) {
+      const x = xOf(s.peak.freq), y = yOf(s.peak.db);
+      c.strokeStyle = '#ffd166'; c.beginPath(); c.moveTo(x, y - 4 * dpr); c.lineTo(x, f.y0); c.stroke();
+      c.fillStyle = '#ffd166'; c.textAlign = x > f.x0 + f.pw * 0.7 ? 'right' : 'left'; c.textBaseline = 'top';
+      c.fillText(`${fmtHz(s.peak.freq)} · ${s.peak.prominence.toFixed(0)} dB`, x + (c.textAlign === 'left' ? 4 : -4) * dpr, f.y0 + 2 * dpr);
+    }
+  }
+
+  /** CCDF (SignalMath.ccdf): probability (log, 100 % .. 0.001 %) against dB above the average power, with the Gaussian noise curve
+   *  for comparison. */
+  function drawCcdf(canvas, r) {
+    const g = setup(canvas);
+    const { c, dpr } = g;
+    const top = Math.max(4, Math.ceil(r.papr + 1));
+    const f = frame(g, -5, 0, 0, top, (v) => `${v} dB`, (v) => `${+(100 * 10 ** v).toPrecision(1)}%`);
+    const xOf = (d) => f.x0 + (d / top) * f.pw, yOf = (p) => f.y0 + f.ph - ((Math.log10(Math.max(1e-5, p)) + 5) / 5) * f.ph;
+    c.setLineDash([4 * dpr, 3 * dpr]); c.strokeStyle = 'rgba(255, 255, 255, 0.35)'; c.lineWidth = dpr;
+    c.beginPath();
+    for (let k = 0; k <= 100; k++) { const d = (top * k) / 100, x = xOf(d), y = yOf(Math.exp(-(10 ** (d / 10)))); if (k === 0) c.moveTo(x, y); else c.lineTo(x, y); }
+    c.stroke(); c.setLineDash([]);
+    c.strokeStyle = '#2f8cff'; c.lineWidth = 1.5 * dpr;
+    c.beginPath();
+    r.points.forEach((pt, k) => { const x = xOf(pt.db), y = yOf(pt.prob); if (k === 0) c.moveTo(x, y); else c.lineTo(x, y); });
+    c.stroke();
+    c.fillStyle = FG; c.textAlign = 'right'; c.textBaseline = 'top';
+    c.fillText('dashed: Gaussian noise', f.x0 + f.pw - 4 * dpr, f.y0 + 2 * dpr);
   }
 
   /** I/Q density: a 2-D histogram of the samples, log-scaled into the colour map `lut` (Colormaps.lut). Raw samples, no carrier or
@@ -145,5 +255,5 @@
     c.fillText(`±${lim.toPrecision(2)} FS`, ox + 4 * dpr, oy + 3 * dpr);
   }
 
-  window.Panels = { drawPower, drawIQ, drawConstellation };
+  window.Panels = { drawPower, drawIQ, drawSeries, drawEye, drawLines, drawCcdf, drawConstellation };
 })();

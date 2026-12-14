@@ -1,0 +1,171 @@
+'use strict';
+// media/signal.js (the Time / IQ window's signal-identification maths) on synthetic signals with known answers.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const sandbox = {};
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'media', 'signal.js'), 'utf8'), sandbox);
+const S = sandbox.SignalMath;
+
+const RATE = 48000;
+
+/** Deterministic pseudo-random generator (mulberry32). */
+function rng(seed = 1) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** PSK with `order` phases at `baud`, band-limited by a moving average one symbol long (so the envelope dips at transitions, as
+ *  any filtered PSK does), mixed to `offset` Hz. */
+function psk(order, baud, offset, n = 1 << 16, seed = 3) {
+  const r = rng(seed), sps = RATE / baud;
+  const sym = Array.from({ length: Math.ceil(n / sps) + 2 }, () => Math.floor(r() * order));
+  const bi = new Float64Array(n), bq = new Float64Array(n);
+  for (let k = 0; k < n; k++) { const a = (2 * Math.PI * sym[Math.floor(k / sps)]) / order + Math.PI / 4; bi[k] = Math.cos(a); bq[k] = Math.sin(a); }
+  const L = Math.round(sps), I = new Float32Array(n), Q = new Float32Array(n);
+  let si = 0, sq = 0;
+  for (let k = 0; k < n; k++) {
+    si += bi[k] - (k >= L ? bi[k - L] : 0); sq += bq[k] - (k >= L ? bq[k - L] : 0);
+    const ph = (2 * Math.PI * offset * k) / RATE, c = Math.cos(ph), s = Math.sin(ph), x = si / L, y = sq / L;
+    I[k] = x * c - y * s; Q[k] = x * s + y * c;
+  }
+  return { i: I, q: Q, rate: RATE, t0: 0 };
+}
+
+/** Continuous-phase 2-FSK, +-dev Hz, at `baud`. */
+function fsk(baud, dev, n = 1 << 16, seed = 5) {
+  const r = rng(seed), sps = RATE / baud, bits = Array.from({ length: Math.ceil(n / sps) + 1 }, () => (r() < 0.5 ? -1 : 1));
+  const I = new Float32Array(n), Q = new Float32Array(n);
+  let ph = 0;
+  for (let k = 0; k < n; k++) { ph += (2 * Math.PI * dev * bits[Math.floor(k / sps)]) / RATE; I[k] = Math.cos(ph); Q[k] = Math.sin(ph); }
+  return { i: I, q: Q, rate: RATE, t0: 0 };
+}
+
+function tone(f, n = 4096, amp = 0.5) {
+  const I = new Float32Array(n), Q = new Float32Array(n);
+  for (let k = 0; k < n; k++) { I[k] = amp * Math.cos((2 * Math.PI * f * k) / RATE); Q[k] = amp * Math.sin((2 * Math.PI * f * k) / RATE); }
+  return { i: I, q: Q, rate: RATE, t0: 0 };
+}
+
+function noise(n, seed = 9) {
+  const r = rng(seed), I = new Float32Array(n), Q = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const m = Math.sqrt(-Math.log(r() + 1e-12)), a = 2 * Math.PI * r(); // unit-power complex Gaussian
+    I[k] = m * Math.cos(a); Q[k] = m * Math.sin(a);
+  }
+  return { i: I, q: Q, rate: RATE, t0: 0 };
+}
+
+test('fft matches a direct DFT', () => {
+  const n = 32, re = new Float64Array(n), im = new Float64Array(n);
+  for (let k = 0; k < n; k++) { re[k] = Math.sin(k * 0.9) + k / n; im[k] = Math.cos(k * 1.7); }
+  const xr = Float64Array.from(re), xi = Float64Array.from(im);
+  S.fft(re, im);
+  for (let f = 0; f < n; f++) {
+    let sr = 0, si = 0;
+    for (let t = 0; t < n; t++) { const a = (-2 * Math.PI * f * t) / n; sr += xr[t] * Math.cos(a) - xi[t] * Math.sin(a); si += xr[t] * Math.sin(a) + xi[t] * Math.cos(a); }
+    assert.ok(Math.abs(sr - re[f]) < 1e-9 && Math.abs(si - im[f]) < 1e-9, `bin ${f}`);
+  }
+});
+
+test('derived: a tone has constant amplitude, its frequency, and a phase ramp that keeps going past ±π', () => {
+  const { amp, freq, phase } = S.derived(tone(-1500));
+  for (let k = 0; k < amp.length; k++) assert.ok(Math.abs(amp[k] - 0.5) < 1e-6);
+  for (let k = 0; k < freq.length; k++) assert.ok(Math.abs(freq[k] + 1500) < 0.01, `freq[${k}] ${freq[k]}`);
+  const slope = (phase[4000] - phase[0]) / 4000;
+  assert.ok(Math.abs(slope - (-2 * Math.PI * 1500) / RATE) < 1e-6, 'unwrapped: no 2π jumps');
+  assert.ok(phase[4000] < -100, 'many turns');
+});
+
+test('derived: FSK frequency shows the two tones', () => {
+  const { freq } = S.derived(fsk(1200, 2000));
+  const near = (f) => freq.filter((v) => Math.abs(v - f) < 50).length;
+  assert.ok(near(2000) + near(-2000) > 0.95 * freq.length);
+  assert.ok(near(2000) > 0.3 * freq.length && near(-2000) > 0.3 * freq.length);
+});
+
+test('symbol rate: the power envelope finds filtered PSK, the frequency transitions find FSK', () => {
+  for (const [sig, baud, kind] of [[psk(2, 2400, 700), 2400, 'env'], [psk(4, 4800, -300), 4800, 'env'], [fsk(1200, 2000), 1200, 'fsk']]) {
+    const e = S.estimateSymbolRate(sig);
+    assert.ok(e, `${kind} ${baud}: nothing found`);
+    assert.strictEqual(e.kind, kind);
+    assert.ok(Math.abs(e.rate - baud) / baud < 0.005, `${kind}: ${e.rate} vs ${baud}`);
+  }
+  assert.strictEqual(S.estimateSymbolRate(tone(1000, 1 << 14)), null, 'a pure tone has no symbol rate');
+  assert.strictEqual(S.estimateSymbolRate(noise(1 << 15)), null, 'neither has noise');
+});
+
+test('power-law lines: x² finds BPSK at twice its offset, x⁴ finds QPSK at four times; the wrong order finds nothing clear', () => {
+  const bpsk = psk(2, 2400, 700), qpsk = psk(4, 2400, 300);
+  const x2 = S.lineSpectrum(bpsk, 'x2').peak;
+  assert.ok(Math.abs(x2.freq - 1400) < 10 && x2.prominence > 20, `BPSK x² ${x2.freq} Hz, ${x2.prominence} dB`);
+  const x4 = S.lineSpectrum(qpsk, 'x4').peak;
+  assert.ok(Math.abs(x4.freq - 1200) < 10 && x4.prominence > 20, `QPSK x⁴ ${x4.freq} Hz, ${x4.prominence} dB`);
+  const qx2 = S.lineSpectrum(qpsk, 'x2').peak;
+  assert.ok(qx2.prominence < x4.prominence - 10, `QPSK in x² is not a clean line (${qx2.prominence} dB)`);
+  const s = S.lineSpectrum(bpsk, 'env');
+  assert.strictEqual(s.freqs[0], 0);
+  assert.ok(Math.abs(s.freqs[s.freqs.length - 1] - RATE / 2) < 1e-9, 'real transforms: 0..rate/2');
+  assert.ok(S.lineSpectrum(bpsk, 'x8').freqs[0] < 0, 'complex transforms: from -rate/2');
+  assert.throws(() => S.lineSpectrum(bpsk, 'x3'), /unknown/);
+});
+
+test('eye: clean NRZ folded at its rate is open in the middle of the symbol, and closes at the wrong rate', () => {
+  const sps = 20, n = 4000, r = rng(4), bits = Array.from({ length: n / sps }, () => (r() < 0.5 ? -1 : 1));
+  const series = Float32Array.from({ length: n }, (_, k) => bits[Math.floor(k / sps)]);
+  const openness = (e) => { // hits in the middle band of rows, at the centre column of each symbol
+    let mid = 0;
+    for (const x of [Math.round(e.width / 4), Math.round((3 * e.width) / 4)]) {
+      for (let y = Math.round(e.height * 0.3); y < e.height * 0.7; y++) mid += e.hist[y * e.width + x];
+    }
+    return mid;
+  };
+  const good = S.eye(series, RATE, RATE / sps, 0, { lo: -1.5, hi: 1.5 });
+  assert.strictEqual(openness(good), 0, 'open eye');
+  assert.ok(good.max > 0 && good.traces > 50);
+  const wrong = S.eye(series, RATE, RATE / (sps * 1.37), 0, { lo: -1.5, hi: 1.5 });
+  assert.ok(openness(wrong) > 0, 'a wrong rate smears transitions into the middle');
+  const auto = S.eye(series, RATE, RATE / sps);
+  assert.ok(auto.lo < -1 && auto.hi > 1, `auto range ${auto.lo}..${auto.hi}`);
+  assert.throws(() => S.eye(series, RATE, 0), /positive symbol rate/);
+});
+
+test('ccdf: a constant envelope has no peaks, Gaussian noise follows exp(-x)', () => {
+  const t = S.ccdf(tone(1000, 10000));
+  assert.ok(Math.abs(t.papr) < 1e-4, `tone PAPR ${t.papr}`);
+  const g = S.ccdf(noise(200000));
+  // P(power > x * mean) = exp(-x): exceeded 1 % of the time at 10 log10(ln 100) = 6.63 dB, 10 % at 3.62 dB
+  assert.ok(Math.abs(g.at.p1 - 6.63) < 0.15, `1 %: ${g.at.p1}`);
+  assert.ok(Math.abs(g.at.p10 - 3.62) < 0.1, `10 %: ${g.at.p10}`);
+  assert.ok(g.papr > 9 && g.papr < 13, `PAPR ${g.papr}`);
+  for (let j = 1; j < g.points.length; j++) assert.ok(g.points[j].prob <= g.points[j - 1].prob && g.points[j].db > g.points[j - 1].db);
+  const short = S.ccdf(noise(500));
+  assert.strictEqual(short.at.p001, null, 'too few samples to state 0.01 %');
+  assert.strictEqual(S.ccdf({ i: new Float32Array(10), q: new Float32Array(10) }).points.length, 0);
+});
+
+test('symbolPhase finds the middle of filtered symbols and the flat tops of FSK symbols', () => {
+  // filtered PSK amplitude: the moving average peaks at the end of each symbol (the filter delay) -- k = sps - 1 within the symbol
+  const sig = psk(4, 2400, 0, 1 << 15), sps = RATE / 2400;
+  const amp = Float32Array.from(sig.i, (v, k) => Math.hypot(v, sig.q[k]));
+  const t = S.symbolPhase(amp, RATE, 2400) * RATE;
+  const d = Math.min(Math.abs(t - (sps - 1)), Math.abs(t + 1));
+  assert.ok(d < sps * 0.1, `PSK timing ${t.toFixed(2)} samples into the symbol, expected ~${sps - 1}`);
+  // FSK-like frequency: NRZ +-1 with symbols starting at k = 0 mod 20, smoothed by a 10-sample moving average, so each symbol's
+  // flat top runs from k = 9 to 19 and its middle is ~14
+  const r = rng(2), bits = Array.from({ length: 300 }, () => (r() < 0.5 ? -1 : 1));
+  const nrz = Float32Array.from({ length: 6000 }, (_, k) => bits[Math.floor(k / 20)]);
+  const smooth = Float32Array.from(nrz, (_, k) => { let a = 0; for (let j = 0; j < 10; j++) a += nrz[Math.max(0, k - j)]; return a / 10; });
+  const tt = S.symbolPhase(Float32Array.from(smooth, (v) => v * 2000 + 500), RATE, RATE / 20, { centred: true }) * RATE;
+  assert.ok(tt >= 9 && tt <= 19, `FSK timing ${tt} samples into the symbol, expected on the flat top 9..19`);
+  assert.strictEqual(S.symbolPhase(amp, RATE, 0), 0);
+});

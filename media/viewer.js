@@ -48,7 +48,9 @@
   const MARKER = '#3ddc84', BAND = '#c23cc2';
   const mini = { id: 0, im: null, drag: null }; // whole-recording overview image
   const meas = { reqId: 0 }; // box measurement in flight
-  const td = { reqId: 0, data: null, box: null }; // time-domain window
+  // time-domain window: the box, its data and derived series, the middle plot's zoom (range) and drag (span), the symbol rate and
+  // grid phase, and cached analyses
+  const td = { reqId: 0, data: null, box: null, derived: null, range: null, span: null, baud: 0, baudAuto: false, gridOffset: null, lineCache: {}, ccdf: null, freqRange: null };
   let hover = null; // {x, y} CSS px in the waterfall
   let drag = null;
   const dirty = { wf: true, overlay: true, spec: true, axes: true, mini: true, marks: true, td: false };
@@ -871,7 +873,8 @@
   function openTimeDomain(focus) {
     if (!sel) return;
     td.box = { ...sel };
-    td.data = null;
+    td.data = null; td.ccdf = null; td.freqRange = null; td.lineCache = {};
+    if (td.baudAuto) td.gridOffset = null;
     if (focus === undefined) focus = play.t >= sel.t0 && play.t <= sel.t1 ? play.t : null;
     $('tdpanel').hidden = false;
     $('tdtitle').textContent = `${fmtHz(absFreq((sel.f0 + sel.f1) / 2))} · ${fmtHz(sel.f1 - sel.f0)} wide · ${fmtTime(sel.t1 - sel.t0)}`;
@@ -888,18 +891,144 @@
       iq: { ...r.iq, i: toArray(r.iq.i, Float32Array), q: toArray(r.iq.q, Float32Array) },
     };
     const iq = td.data.iq, span = iq.n / iq.rate;
+    td.derived = SignalMath.derived(iq);
+    td.range = null; td.span = null; td.lineCache = {};
     $('tdnote').textContent = `${fmtRate(info.sampleRate)} → band-limited I/Q at ${fmtRate(iq.rate)}`;
     $('tdiqnote').textContent = `${iq.n.toLocaleString()} samples, ${fmtTime(span)}${iq.fullBox ? '' : ` of the box, around ${fmtT(iq.t0 + span / 2)} (shaded above; click the power plot to move it)`}`;
+    if (!(td.baud > 0) || td.baudAuto) estimateBaud(true);
     dirty.td = true;
     td.constDrawn = false;
   }
+
+  // what the middle plot shows: [{data, colour}], value formatter, symmetric range
+  const SERIES = {
+    iq: () => ({ series: [{ data: td.data.iq.i, colour: 'rgba(47, 140, 255, 0.9)' }, { data: td.data.iq.q, colour: 'rgba(255, 159, 67, 0.8)' }], symmetric: true }),
+    amp: () => ({ series: [{ data: td.derived.amp, colour: '#3ddc84' }] }),
+    freq: () => ({ series: [{ data: td.derived.freq, colour: '#c792ea' }], fmtY: (v, st) => fmtHz(v, st), clip: true }),
+    phase: () => ({ series: [{ data: td.derived.phase, colour: '#4dd8ff' }], fmtY: (v) => `${(v / Math.PI).toFixed(1)}π` }),
+  };
+  /** The frequency plot's value range: the 1st..99th percentile, so the spikes between symbols (noise at low amplitude) do not
+   *  flatten the tones. */
+  function freqRange() {
+    if (td.freqRange) return td.freqRange;
+    const s = Float32Array.from(td.derived.freq).sort(), n = s.length;
+    const a = s[Math.floor(0.01 * (n - 1))], b = s[Math.floor(0.99 * (n - 1))], pad = 0.15 * Math.max(1, b - a);
+    return (td.freqRange = { lo: a - pad, hi: b + pad });
+  }
+
+  function estimateBaud(auto = false) {
+    if (!td.data) return;
+    const e = SignalMath.estimateSymbolRate(td.data.iq);
+    if (!e) {
+      $('tdbaudnote').textContent = 'no symbol-rate line found';
+      if (!auto) { td.baud = 0; $('tdbaud').value = ''; }
+      return;
+    }
+    td.baud = e.rate; td.baudAuto = true;
+    $('tdbaud').value = e.rate.toPrecision(6);
+    $('tdbaudnote').textContent = `≈ ${e.rate.toPrecision(5)} Bd from the ${e.kind === 'env' ? 'power envelope' : 'frequency transitions'} (${e.prominence.toFixed(0)} dB line)`;
+    alignSymbols(e.kind === 'fsk' ? 'freq' : 'amp');
+    $('tdgrid').checked = true; // drawn only once zoomed in far enough to see the symbols
+  }
+
+  /** Puts the grid lines on the symbol boundaries: half a symbol before the maximum-energy sampling phase of the amplitude (PSK,
+   *  QAM, ASK) or frequency (FSK) -- which is then also the middle of the eye diagram. */
+  function alignSymbols(kind) {
+    if (!td.data || !(td.baud > 0)) return;
+    const iq = td.data.iq, series = kind === 'freq' ? td.derived.freq : td.derived.amp;
+    const best = SignalMath.symbolPhase(series, iq.rate, td.baud, { centred: kind === 'freq' });
+    td.gridOffset = iq.t0 + best - 0.5 / td.baud;
+    td.constDrawn = false; dirty.td = true;
+  }
+
+  function drawRight() {
+    const right = $('tdright').value, iq = td.data.iq;
+    $('tdlines').hidden = right !== 'lines';
+    let note = '';
+    if (right === 'const') Panels.drawConstellation($('tdconst'), iq, lut);
+    else if (right === 'eye') {
+      if (!(td.baud > 0)) { Panels.drawConstellation($('tdconst'), { i: new Float32Array(0), q: new Float32Array(0) }, lut); note = 'Set or estimate a symbol rate for the eye.'; } else {
+        const view = $('tdview').value, src = view === 'iq' ? iq.i : view === 'amp' ? td.derived.amp : view === 'freq' ? td.derived.freq : iq.i;
+        const range = view === 'freq' ? freqRange() : {};
+        const e = SignalMath.eye(src, iq.rate, td.baud, (td.gridOffset ?? iq.t0) - iq.t0, { width: 256, height: 160, ...range });
+        Panels.drawEye($('tdconst'), e, lut, view === 'freq' ? (v, st) => fmtHz(v, st) : undefined);
+        note = `${view === 'iq' ? 'I' : view === 'freq' ? 'Frequency' : view === 'amp' ? 'Amplitude' : 'I'} folded at ${td.baud.toPrecision(5)} Bd (${(iq.rate / td.baud).toFixed(1)} samples/symbol), ${e.traces} traces`;
+      }
+    } else if (right === 'lines') {
+      const kind = $('tdlines').value;
+      const sp = td.lineCache[kind] || (td.lineCache[kind] = SignalMath.lineSpectrum(iq, kind));
+      Panels.drawLines($('tdconst'), sp, fmtHz);
+      const order = kind[0] === 'x' ? +kind.slice(1) : 0;
+      note = !sp.peak ? 'no line: this transform is flat' : order
+        ? `line at ${fmtHz(sp.peak.freq)} → carrier offset ${fmtHz(sp.peak.freq / order)} if ${order === 2 ? 'BPSK' : order === 4 ? 'QPSK' : '8PSK'} (${sp.peak.prominence.toFixed(0)} dB over the median; a weak line means another order)`
+        : `line at ${fmtHz(sp.peak.freq)} (${sp.peak.prominence.toFixed(0)} dB over the median): the symbol rate, if it stands clear`;
+    } else {
+      const r = td.ccdf || (td.ccdf = SignalMath.ccdf(iq));
+      Panels.drawCcdf($('tdconst'), r);
+      const at = (v) => (v === null ? '–' : `${v.toFixed(1)} dB`);
+      note = `PAPR ${r.papr.toFixed(1)} dB · exceeded 10 %: ${at(r.at.p10)} · 1 %: ${at(r.at.p1)} · 0.1 %: ${at(r.at.p01)}. Constant envelope (FM, FSK) hugs 0 dB; noise and OFDM follow the dashed curve.`;
+    }
+    $('tdrightnote').textContent = note;
+  }
+
   function drawTimeDomain() {
     if (!td.data || $('tdpanel').hidden) return;
     const { power, iq } = td.data, fmt = (t, step) => fmtT(t, step);
     Panels.drawPower($('tdpower'), power, { fmtT: fmt, playT: play.t, iqSpan: [iq.t0, iq.t0 + iq.n / iq.rate] });
-    Panels.drawIQ($('tdiq'), iq, { fmtT: fmt, playT: play.t });
-    if (!td.constDrawn) { Panels.drawConstellation($('tdconst'), iq, lut); td.constDrawn = true; }
+    const v = SERIES[$('tdview').value]();
+    const range = v.clip ? freqRange() : {};
+    Panels.drawSeries($('tdiq'), v.series, iq.t0, iq.rate, {
+      fmtT: fmt, fmtY: v.fmtY, playT: play.t, symmetric: v.symmetric, ...range, range: td.range,
+      grid: $('tdgrid').checked && td.baud > 0 ? { symRate: td.baud, offset: td.gridOffset ?? iq.t0 } : null, span: td.span,
+    });
+    if (!td.constDrawn) { drawRight(); td.constDrawn = true; }
   }
+
+  // the middle plot: wheel zooms around the cursor, double-click shows the whole window, a drag measures N symbols, a click aligns
+  // the symbol grid
+  const tdMap = () => $('tdiq').dataset.map && JSON.parse($('tdiq').dataset.map);
+  const tdTimeAt = (e) => { const m = tdMap(), x = e.clientX - $('tdiq').getBoundingClientRect().left; return m.tLo + ((x - m.x0) / m.pw) * (m.tHi - m.tLo); };
+  $('tdiq').addEventListener('wheel', (e) => {
+    if (!td.data || !tdMap()) return;
+    e.preventDefault();
+    const iq = td.data.iq, all = [iq.t0, iq.t0 + iq.n / iq.rate], [a, b] = td.range || all, at = tdTimeAt(e);
+    const k = e.deltaY > 0 ? 1.25 : 0.8, minSpan = 8 / iq.rate;
+    let na = at - (at - a) * k, nb = at + (b - at) * k;
+    if (nb - na < minSpan) { na = at - minSpan / 2; nb = at + minSpan / 2; }
+    td.range = nb - na >= all[1] - all[0] ? null : [Math.max(all[0], na), Math.min(all[1], nb)];
+    dirty.td = true;
+  }, { passive: false });
+  $('tdiq').addEventListener('dblclick', () => { td.range = null; dirty.td = true; });
+  $('tdiq').addEventListener('mousedown', (e) => {
+    if (!td.data || !tdMap() || e.button !== 0) return;
+    const t = tdTimeAt(e);
+    td.dragStart = t; td.span = null;
+    const move = (ev) => { td.span = [td.dragStart, tdTimeAt(ev)]; dirty.td = true; };
+    const up = (ev) => {
+      window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up);
+      const t1 = tdTimeAt(ev), dt = Math.abs(t1 - td.dragStart), m = tdMap(), pxPerS = m.pw / (m.tHi - m.tLo);
+      if (dt * pxPerS < 3) { td.gridOffset = td.dragStart; td.span = null; } else { // a click aligns the grid; a drag measures
+        const syms = Math.max(1, Math.round(+$('tdsyms').value || 1));
+        td.baud = syms / dt; td.baudAuto = false; td.gridOffset = Math.min(td.dragStart, t1);
+        $('tdbaud').value = td.baud.toPrecision(6);
+        $('tdbaudnote').textContent = `${syms} symbol${syms > 1 ? 's' : ''} in ${fmtTime(dt)}`;
+      }
+      $('tdgrid').checked = true;
+      td.constDrawn = false; dirty.td = true;
+    };
+    window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+  });
+  $('tdview').addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
+  $('tdright').addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
+  $('tdlines').addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
+  $('tdgrid').addEventListener('change', () => { dirty.td = true; });
+  $('tdestimate').addEventListener('click', () => estimateBaud(false));
+  $('tdbaud').addEventListener('change', () => {
+    const v = +$('tdbaud').value;
+    td.baud = v > 0 ? v : 0; td.baudAuto = false;
+    $('tdbaudnote').textContent = '';
+    alignSymbols($('tdview').value === 'freq' ? 'freq' : 'amp');
+  });
   $('tdclose').addEventListener('click', closeTimeDomain);
   $('tdpower').addEventListener('click', (e) => { // move the I/Q window to the clicked time
     const map = $('tdpower').dataset.map && JSON.parse($('tdpower').dataset.map);

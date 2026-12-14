@@ -284,8 +284,26 @@ function viewerHtml(uri, csp, nonce) {
     <div class="head"><span id="tdtitle">Time domain</span><span id="tdnote"></span><button id="tdclose" title="Close (Esc)">✕</button></div>
     <div class="body">
       <div class="col"><div class="lbl">Band power (dBFS) over the box</div><canvas id="tdpower"></canvas>
-        <div class="lbl">I (blue) / Q (orange) <span id="tdiqnote"></span></div><canvas id="tdiq"></canvas></div>
-      <div class="col const"><div class="lbl">Constellation (I/Q density, raw)</div><canvas id="tdconst"></canvas></div>
+        <div class="lbl tdtools">
+          <select id="tdview" title="What the plot below shows against time">
+            <option value="iq">I (blue) / Q (orange)</option><option value="amp">Amplitude</option>
+            <option value="freq">Frequency</option><option value="phase">Phase (unwrapped)</option></select>
+          <label title="Symbol rate: drives the timing grid and the eye diagram">Symbol rate <input id="tdbaud" type="number" min="0" step="any" placeholder="Bd"> Bd</label>
+          <button id="tdestimate" title="Estimate the symbol rate from the spectral lines of the power envelope (PSK, QAM, ASK) and of the frequency transitions (FSK)">Estimate</button>
+          <label title="Symbol timing grid over the plot below. Drag across N symbols on the plot to measure the rate (N set here); click to align the grid"><input id="tdgrid" type="checkbox"> Grid</label>
+          <label title="How many symbols a drag on the plot spans">drag = <input id="tdsyms" type="number" min="1" step="1" value="1"> sym</label>
+          <span id="tdbaudnote"></span>
+          <span id="tdiqnote"></span>
+        </div>
+        <canvas id="tdiq" title="Wheel: zoom · double-click: whole window · drag: measure symbols · click: align the grid"></canvas></div>
+      <div class="col const"><div class="lbl tdtools">
+          <select id="tdright" title="The analysis on the right">
+            <option value="const">Constellation (I/Q density, raw)</option><option value="eye">Eye diagram</option>
+            <option value="lines">Line spectrum (symbol rate / modulation order)</option><option value="ccdf">Power CCDF</option></select>
+          <select id="tdlines" title="Transform whose spectrum is shown: lines reveal the symbol rate or, for xⁿ, a carrier at n × the offset" hidden>
+            <option value="env">|x|² (PSK / QAM / ASK baud)</option><option value="fsk">|Δf| (FSK baud)</option>
+            <option value="x2">x² (BPSK)</option><option value="x4">x⁴ (QPSK)</option><option value="x8">x⁸ (8PSK)</option></select>
+        </div><canvas id="tdconst"></canvas><div class="lbl" id="tdrightnote"></div></div>
     </div>
   </section>
   <section id="helppanel" hidden role="dialog" aria-label="Keyboard and mouse shortcuts">
@@ -296,6 +314,7 @@ ${SHORTCUTS.map(([group, rows]) => `      <table><caption>${group}</caption>${ro
   </section>
 </div>
 <script nonce="${nonce}" src="${uri('colormaps.js')}"></script>
+<script nonce="${nonce}" src="${uri('signal.js')}"></script>
 <script nonce="${nonce}" src="${uri('panels.js')}"></script>
 <script nonce="${nonce}" src="${uri('viewer.js')}"></script>
 </body></html>`;

@@ -76,7 +76,7 @@ test('the colour map setting, the page\'s menu and colormaps.js offer the same m
 
 test('every element the webview scripts look up exists in the page, once', () => {
   const ids = new Set();
-  for (const f of ['media/viewer.js', 'media/panels.js']) {
+  for (const f of ['media/viewer.js', 'media/panels.js', 'media/signal.js']) {
     const src = read(f);
     for (const m of src.matchAll(/\$\('([\w-]+)'\)/g)) ids.add(m[1]);
     for (const m of src.matchAll(/onChange\('([\w-]+)'/g)) ids.add(m[1]);
@@ -93,7 +93,7 @@ test('every element the webview scripts look up exists in the page, once', () =>
 
 test('the page loads only scripts and styles that exist, all with the nonce', () => {
   const files = [...html.matchAll(/(?:src|href)="media\/([\w.]+)"/g)].map((m) => m[1]);
-  assert.deepStrictEqual(files.sort(), ['colormaps.js', 'panels.js', 'viewer.css', 'viewer.js']);
+  assert.deepStrictEqual(files.sort(), ['colormaps.js', 'panels.js', 'signal.js', 'viewer.css', 'viewer.js']);
   for (const f of files) assert.ok(fs.existsSync(path.join(ROOT, 'media', f)), f);
   for (const m of html.matchAll(/<script[^>]*>/g)) assert.match(m[0], /nonce="nonce"/);
 });
@@ -118,5 +118,5 @@ test('the window menu is filled from the FFT module, and the FFT size menu offer
 test('the packaged extension leaves out tests and tools, and every webview script parses', () => {
   const ignore = read('.vscodeignore');
   for (const p of ['test/**', 'tools/**', 'dist/**']) assert.ok(ignore.includes(p), p);
-  for (const f of ['media/viewer.js', 'media/panels.js', 'media/colormaps.js']) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }), f);
+  for (const f of ['media/viewer.js', 'media/panels.js', 'media/colormaps.js', 'media/signal.js']) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }), f);
 });
