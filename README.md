@@ -98,6 +98,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
     else on the box's strongest stretch. Click the power plot to move it.
   - Nothing is demodulated: there is no carrier recovery, and the timing grid is a view, not a symbol decoder.
   - *Zoom* fits the view to the box. *Play* plays just that span.
+  - *Listen* (or **A**) demodulates the box as FM, AM, USB or LSB and plays it as audio, from the playhead if it is inside
+    the box; the playhead follows what you hear. The box's width is the receiver bandwidth: for USB / LSB put the box's
+    lower / upper edge on the suppressed carrier. Levels are automatic (slow AGC). **A** or **Esc** stops.
   - *Extract…* (or **X**) channelizes the box out to its own file. See *Extracting signals* below.
   - *Copy candidate* copies the box as a candidates-file entry (absolute `frequency_hz`, `bandwidth_hz`, `start_time_s`,
     `end_time_s`; see [Candidates file format](#candidates-file-format)), ready to paste into a list of your own.
@@ -251,6 +254,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 |---|---|
 | `util`, `datatypes` | SI parsing / formatting; every sample datatype, both byte orders, aligned and unaligned |
 | `formats`, `formats_edge` | SigMF, `.sdriq`, WAV / RF64, raw, sidecars, file-name metadata, and broken or odd files |
+| `demod` | FM, AM, USB, LSB demodulation of known tones; sideband rejection; audio made in chunks matching audio made whole |
 | `signal` | symbol rate, timing, eye, line spectra, CCDF, persistence and occupancy on synthetic BPSK / QPSK / FSK / noise |
 | `dsp`, `analysis`, `mask` | FFT, windows, view planning, spectrogram rows, measurements, Time / IQ, masks and new-energy search |
 | `channelize`, `extract`, `extract_plan` | the decimator and resampler against direct reference implementations, extraction end to end, refusals |

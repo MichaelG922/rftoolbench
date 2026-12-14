@@ -7,6 +7,8 @@
   estimated from spectral lines (power envelope for PSK / QAM / ASK, frequency transitions for FSK), typed, or measured by
   dragging across N symbols; a symbol timing grid aligned by maximum-energy timing; an eye diagram; line spectra of |x|²,
   |Δf|, x², x⁴ and x⁸ (symbol rate, PSK order and carrier offset); a power CCDF with PAPR.
+- **Listen:** FM, AM, USB and LSB demodulation of the selected box, streamed from the worker pool to Web Audio; the playhead
+  follows the audio.
 - **Persistence spectrum:** how often each level occurs at each frequency over the visible waterfall, behind the traces.
 - **Occupancy:** the share of time each frequency is above the mask, with its mean.
 - Keyboard and mouse shortcut overlay: press **?** or the *?* toolbar button. A first-run tip points to it.

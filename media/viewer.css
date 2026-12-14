@@ -187,3 +187,5 @@ kbd {
   font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; padding: 0 4px; border-radius: 3px;
   border: 1px solid var(--vscode-keybindingLabel-border, #555); background: var(--vscode-keybindingLabel-background, rgba(128, 128, 128, 0.17));
 }
+#listenmode { font-size: 11px; }
+#listennote { color: var(--axis-fg); font-size: 11px; align-self: center; }

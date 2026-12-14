@@ -191,3 +191,15 @@ test('persistence counts each level per column; occupancy is the share of rows a
   assert.strictEqual(occ[1], 0.25);
   assert.strictEqual(occ[2], 0);
 });
+
+test('audioPost removes DC, levels to half scale, and carries its state across chunks', () => {
+  const rate = 48000, n = 48000, x = Float32Array.from({ length: n }, (_, k) => 3 + 0.01 * Math.sin((2 * Math.PI * 500 * k) / rate));
+  const y = S.audioPost({}, x, rate);
+  let mean = 0, peak = 0;
+  for (let k = n / 2; k < n; k++) { mean += y[k] / (n / 2); peak = Math.max(peak, Math.abs(y[k])); }
+  assert.ok(Math.abs(mean) < 0.01, `DC left ${mean}`);
+  assert.ok(Math.abs(peak - 0.5) < 0.02, `peak ${peak}`);
+  const st = {}, a = S.audioPost(st, x.subarray(0, 1000), rate), b = S.audioPost(st, x.subarray(1000), rate);
+  for (let k = 0; k < n; k++) assert.strictEqual(k < 1000 ? a[k] : b[k - 1000], y[k], `sample ${k}`);
+  assert.strictEqual(S.audioPost({}, new Float32Array(10), rate)[5], 0, 'silence stays silent');
+});

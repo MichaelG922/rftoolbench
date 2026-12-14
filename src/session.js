@@ -9,11 +9,15 @@ const { planView } = require('./dsp/spectrogram');
 const { WINDOWS } = require('./dsp/fft');
 const { findEvents, validateMask } = require('./dsp/mask');
 const candidates = require('./candidates');
+const { audioPlan } = require('./dsp/demod');
 
 const SCAN_MAX_ROWS = 4000;
 const SCAN_COLS = 2048;
 
 const ROW_FLUSH_MS = 30; // rows finished within this long go to the webview in one message
+const AUDIO_CHUNK = 12000; // audio samples per message (0.25 s)
+const AUDIO_AHEAD_S = 1.5; // compute at most this far ahead of what the webview reports it has played
+const AUDIO_IN_FLIGHT = 3; // chunks computed at once (on different workers)
 
 class ViewerSession {
   /** @param pool  dsp/pool.Pool
@@ -65,6 +69,9 @@ class ViewerSession {
       else if (msg.type === 'measure' || msg.type === 'timedomain') await this.analyse(msg);
       else if (msg.type === 'maskScan') await this.maskScan(msg);
       else if (msg.type === 'maskScanCancel') this.pool.bump(this.scanChannel);
+      else if (msg.type === 'audioStart') await this.audio(msg);
+      else if (msg.type === 'audioPos') { if (msg.reqId === this.audioId) this.audioPlayed = msg.t; }
+      else if (msg.type === 'audioStop') { if (!msg.reqId || msg.reqId === this.audioId) this.audioId = 0; }
       else if (msg.type === 'pickCandidates') {
         const file = this.options.pickCandidates && (await this.options.pickCandidates());
         if (!file) return;
@@ -138,6 +145,38 @@ class ViewerSession {
     });
   }
 
+  /** Audio monitor: demodulates box msg {t0, t1, f0, f1, mode} from time msg.from and streams it as audioChunk messages
+   *  ({t (recording time of the first sample), rate, samples}), staying at most AUDIO_AHEAD_S ahead of the playback position the
+   *  webview reports (audioPos), then audioEnd. A newer audioStart, or audioStop, ends it. */
+  async audio(msg) {
+    const desc = this.getDesc();
+    if (desc.missing.length) return;
+    const req = { t0: msg.t0, t1: msg.t1, f0: msg.f0, f1: msg.f1, mode: msg.mode };
+    const p = audioPlan(desc, req);
+    const id = msg.reqId;
+    this.audioId = id;
+    const from = Math.max(p.t0, Math.min(msg.from ?? p.t0, p.t0 + p.nAudio / p.rate));
+    this.audioPlayed = from;
+    this.post({ type: 'audioPlan', reqId: id, rate: p.rate, t0: p.t0, duration: p.nAudio / p.rate, channelRate: p.r1 });
+    const view = formats.workerView(desc), live = () => this.audioId === id;
+    const queue = [];
+    let m = Math.floor((from - p.t0) * p.rate);
+    while (live() && (m < p.nAudio || queue.length)) {
+      // keep up to AUDIO_IN_FLIGHT chunks computing, while they are within AUDIO_AHEAD_S of the playback position
+      while (m < p.nAudio && queue.length < AUDIO_IN_FLIGHT && p.t0 + m / p.rate - this.audioPlayed < AUDIO_AHEAD_S) {
+        const m0 = m, m1 = Math.min(p.nAudio, m + AUDIO_CHUNK);
+        queue.push({ t: p.t0 + m0 / p.rate, job: this.pool.analyse('audio', view, { ...req, m0, m1 }) });
+        m = m1;
+      }
+      if (!queue.length) { await new Promise((r) => setTimeout(r, 40)); continue; }
+      const { t, job } = queue.shift();
+      const samples = await job;
+      if (!live()) return;
+      this.post({ type: 'audioChunk', reqId: id, t, rate: p.rate, samples });
+    }
+    if (live()) this.post({ type: 'audioEnd', reqId: id });
+  }
+
   async analyse(msg) {
     const desc = this.getDesc();
     if (desc.missing.length) return;
@@ -152,7 +191,10 @@ class ViewerSession {
     this.post({ type: 'spectrum', reqId: msg.reqId, t: msg.t, plan: r.plan, mean: r.mean, peak: r.peak });
   }
 
-  dispose() { for (const ch of [this.channel, this.overviewChannel, this.scanChannel]) this.pool.releaseChannel(ch); }
+  dispose() {
+    this.audioId = 0;
+    for (const ch of [this.channel, this.overviewChannel, this.scanChannel]) this.pool.releaseChannel(ch);
+  }
 }
 
 function info(d, fileName) {
@@ -176,7 +218,7 @@ const SHORTCUTS = [
     ['<kbd>←</kbd> / <kbd>→</kbd>', 'step the playhead'], ['<kbd>F</kbd>', 'follow the playhead on / off'],
   ]],
   ['Selection', [
-    ['<kbd>X</kbd>', 'extract the box to SigMF'], ['<kbd>T</kbd>', 'Time / IQ view of the box'], ['<kbd>L</kbd>', 'label the box\'s band'],
+    ['<kbd>X</kbd>', 'extract the box to SigMF'], ['<kbd>A</kbd>', 'listen to the box (FM / AM / USB / LSB) / stop'], ['<kbd>T</kbd>', 'Time / IQ view of the box'], ['<kbd>L</kbd>', 'label the box\'s band'],
     ['<kbd>Esc</kbd>', 'clear the selection / close a panel'],
   ]],
   ['Time / IQ window', [
@@ -260,6 +302,7 @@ function viewerHtml(uri, csp, nonce) {
         <div id="seltext" class="grid"></div>
         <div id="selmeasure" class="grid"></div>
         <div class="row"><button id="selzoom">Zoom</button><button id="selplay">Play</button><button id="seltd" title="Power, I/Q and constellation of the box (T)">Time / IQ</button><button id="sellabel" title="Name this frequency span as a band label (L)">Label…</button></div>
+        <div class="row"><select id="listenmode" title="Demodulation for Listen"><option value="fm">FM</option><option value="am">AM</option><option value="usb">USB</option><option value="lsb">LSB</option></select><button id="sellisten" title="Demodulate the box and play it, from the playhead if it is inside the box (A)">Listen</button><span id="listennote"></span></div>
         <div class="row" id="labelrow" hidden><input id="labeltext" type="text" placeholder="band name" maxlength="40"><button id="labelok">Add</button></div>
         <div class="row"><button id="selextract" class="primary" title="Extract the box to a narrowband SigMF file (X)">Extract…</button><button id="selcopy" title="Copy the box as a candidates-file entry (JSON)">Copy candidate</button><button id="selclear" title="Clear selection (Esc)">✕</button></div>
       </div>

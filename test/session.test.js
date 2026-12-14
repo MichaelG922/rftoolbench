@@ -167,3 +167,28 @@ test('error page: escapes the message, offers fixes, and posts its buttons', () 
   assert.match(errorHints('WAV has 1 channel(s)', 'a.wav').join(' '), /2-channel/);
   assert.ok(errorHints('anything', 'x.bin').length >= 1);
 });
+
+test('audio: chunks stream back to back, cover the box, end with audioEnd; audioStop ends a stream early', async (t) => {
+  const { s, of } = setup(t);
+  await s.handle({ type: 'audioStart', reqId: 1, t0: 0.01, t1: 0.11, f0: 90e3, f1: 110e3, mode: 'fm', from: 0.01 });
+  const [plan] = of('audioPlan');
+  assert.ok(Math.abs(plan.rate - 48000) < 50 && Math.abs(plan.duration - 0.1) < 0.002, JSON.stringify(plan));
+  const chunks = of('audioChunk');
+  let expect = plan.t0, total = 0;
+  for (const c of chunks) {
+    assert.ok(Math.abs(c.t - expect) < 1e-9, `chunk at ${c.t}, expected ${expect}`);
+    expect += c.samples.length / c.rate; total += c.samples.length;
+  }
+  assert.ok(Math.abs(total / plan.rate - plan.duration) < 1e-3, `${total} samples`);
+  assert.strictEqual(of('audioEnd').length, 1);
+
+  // a stream that is stopped: no audioEnd, and starting from the middle begins there
+  const p = s.handle({ type: 'audioStart', reqId: 2, t0: 0, t1: 0.13, f0: -5e5, f1: 5e5, mode: 'am', from: 0.05 });
+  await s.handle({ type: 'audioStop', reqId: 2 });
+  await p;
+  assert.strictEqual(of('audioEnd').length, 1, 'the stopped stream did not finish');
+  const second = of('audioChunk').filter((m) => m.reqId === 2);
+  assert.ok(second.length <= 1 && (!second.length || Math.abs(second[0].t - 0.05) < 1e-4));
+  await s.handle({ type: 'audioStart', reqId: 3, t0: 0, t1: 0.1, f0: 0, f1: 0, mode: 'fm' });
+  assert.match(of('error').pop().message, /no bandwidth/);
+});

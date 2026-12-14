@@ -6,6 +6,7 @@ const { parentPort } = require('worker_threads');
 const { SampleReader } = require('../iq/reader');
 const { computeRows, computeSpectrum } = require('./spectrogram');
 const { measureBox, timeDomain } = require('./analysis');
+const { audioPlan, audioChunk } = require('./demod');
 
 let generations = null; // Int32Array over a SharedArrayBuffer
 let ioLock = null; // {array, index}: the read lock slot
@@ -38,6 +39,12 @@ parentPort.on('message', (msg) => {
     if (msg.type === 'timedomain') {
       const r = timeDomain(readerFor(msg.desc), msg.desc, msg.req);
       parentPort.postMessage({ id: msg.id, result: r }, [r.power.db.buffer, r.iq.i.buffer, r.iq.q.buffer]);
+      return;
+    }
+    if (msg.type === 'audio') {
+      const reader = readerFor(msg.desc), p = audioPlan(msg.desc, msg.req);
+      const out = audioChunk((start, n) => reader.read(p.start + start, n), p, msg.req.m0, msg.req.m1);
+      parentPort.postMessage({ id: msg.id, result: out }, [out.buffer]);
       return;
     }
     if (msg.type === 'spectrum') {

@@ -674,6 +674,7 @@
   }
 
   function setPlaying(on) {
+    if (on && typeof stopListening === 'function') stopListening();
     play.playing = on;
     if (on) {
       if (play.t >= info.duration) setTime(0);
@@ -684,6 +685,7 @@
   }
 
   function frame(ts) {
+    if (audio.active && audio.ctx) audioFrame();
     if (play.playing && info) {
       const dt = (ts - play.last) / 1000;
       play.last = ts;
@@ -1469,7 +1471,7 @@
       case 'End': setTime(info.duration); break;
       case 'ArrowLeft': setTime(play.t - span / 100); break;
       case 'ArrowRight': setTime(play.t + span / 100); break;
-      case 'Escape': if (!$('tdpanel').hidden) closeTimeDomain(); else { sel = null; showSelection(); } break;
+      case 'Escape': if (audio.active) stopListening(); else if (!$('tdpanel').hidden) closeTimeDomain(); else { sel = null; showSelection(); } break;
       case 'm': if (hover) addMarker(xToF(hover.x, wfCss().width)); break;
       case 'p': peakMarker(); break;
       case 'r': freezeReference(); break;
@@ -1481,6 +1483,7 @@
       case '0': setView(fullView()); break;
       case 'f': $('follow').checked = ui.follow = !ui.follow; break;
       case 'x': extractSelection(); break;
+      case 'a': if (audio.active) stopListening(); else startListening(); break;
     }
   });
 
@@ -1577,6 +1580,66 @@
   onChange('overviewToggle', (e) => { ui.overview = e.target.checked; if (ui.overview && !mini.im) requestOverview(); dirty.mini = true; persist(); });
   $('selextract').addEventListener('click', extractSelection);
 
+  // ---------- audio monitor ----------
+  // The host streams demodulated audio chunks (session.audio); each is scheduled back to back on a Web Audio clock. `chunks` maps
+  // audio-clock time to recording time, so the playhead follows what is heard.
+  const audio = { reqId: 0, ctx: null, active: false, ended: false, nextAt: 0, chunks: [], sources: [], post: {}, lastPos: 0 };
+  function startListening() {
+    if (!sel) return;
+    stopListening();
+    if (!audio.ctx) audio.ctx = new AudioContext();
+    audio.ctx.resume();
+    setPlaying(false);
+    const from = play.t >= sel.t0 && play.t < sel.t1 ? play.t : sel.t0;
+    Object.assign(audio, { reqId: audio.reqId + 1, active: true, ended: false, nextAt: 0, chunks: [], sources: [], post: {}, lastPos: 0 });
+    $('sellisten').textContent = 'Stop';
+    $('listennote').textContent = 'starting…';
+    vscode.postMessage({ type: 'audioStart', reqId: audio.reqId, t0: sel.t0, t1: sel.t1, f0: sel.f0, f1: sel.f1, mode: $('listenmode').value, from });
+  }
+  function stopListening() {
+    if (!audio.active) return;
+    vscode.postMessage({ type: 'audioStop', reqId: audio.reqId });
+    for (const src of audio.sources) { try { src.stop(); } catch { /* not started yet */ } }
+    audio.active = false; audio.sources = []; audio.chunks = [];
+    $('sellisten').textContent = 'Listen';
+    $('listennote').textContent = '';
+  }
+  function onAudio(msg) {
+    if (msg.reqId !== audio.reqId || !audio.active) return;
+    if (msg.type === 'audioPlan') { $('listennote').textContent = `${$('listenmode').value.toUpperCase()} · channel ${fmtRate(msg.channelRate)}`; return; }
+    if (msg.type === 'audioEnd') { audio.ended = true; return; }
+    const ctx = audio.ctx, x = SignalMath.audioPost(audio.post, toArray(msg.samples, Float32Array), msg.rate);
+    if (!x.length) return;
+    const buf = ctx.createBuffer(1, x.length, msg.rate);
+    buf.copyToChannel(x, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    const when = Math.max(audio.nextAt, ctx.currentTime + 0.08); // after the previous chunk, or a little ahead after a gap
+    src.start(when);
+    src.onended = () => { audio.sources = audio.sources.filter((s2) => s2 !== src); };
+    audio.sources.push(src);
+    audio.chunks.push({ at: when, t: msg.t, dur: x.length / msg.rate });
+    if (audio.chunks.length > 64) audio.chunks.shift();
+    audio.nextAt = when + x.length / msg.rate;
+  }
+  /** Each frame while listening: the playhead to the recording time being heard; report it to the host (flow control). */
+  function audioFrame() {
+    const now = audio.ctx.currentTime;
+    const c = audio.chunks.find((k) => now >= k.at && now < k.at + k.dur);
+    if (c) {
+      const t = c.t + (now - c.at);
+      setTime(t);
+      if (ui.follow && (t > view.t1 || t < view.t0)) { const span = view.t1 - view.t0; setView({ ...view, t0: t - 0.02 * span, t1: t + 0.98 * span }); }
+      if (performance.now() - audio.lastPos > 150) { audio.lastPos = performance.now(); vscode.postMessage({ type: 'audioPos', reqId: audio.reqId, t }); }
+      if ($('listennote').textContent.startsWith('buffering')) $('listennote').textContent = '';
+    } else if (audio.chunks.length && now >= audio.nextAt) {
+      if (audio.ended) stopListening(); else $('listennote').textContent = 'buffering…';
+    }
+  }
+  $('sellisten').addEventListener('click', () => (audio.active ? stopListening() : startListening()));
+  $('listenmode').addEventListener('change', () => { if (audio.active) startListening(); });
+
   // ---------- host messages ----------
   function onInit(msg) {
     info = msg.info;
@@ -1655,6 +1718,7 @@
       case 'timedomainResult': onTimeDomain(msg); break;
       case 'maskScanProgress': case 'maskScanResult': onScan(msg); break;
       case 'candidates': onCandidates(msg); break;
+      case 'audioPlan': case 'audioChunk': case 'audioEnd': onAudio(msg); break;
       case 'error': $('status').textContent = `Error: ${msg.message}`; spec.inflight = false; break;
     }
   });

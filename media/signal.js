@@ -266,5 +266,22 @@
     return Float32Array.from(above, (a, c) => (counted && Number.isFinite(thr[c]) ? a / counted : NaN));
   }
 
-  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, persistence, occupancy, KINDS };
+  /** Audio post-processing across a stream of chunks: a DC blocker (high-pass at ~20 Hz: AM carries its carrier as DC, FM
+   *  any tuning offset) and an AGC that follows peaks at once and lets go over ~1.5 s, scaling them to 0.5 full scale, then a
+   *  hard limit at ±1. `state` ({} at the start of a stream) carries the filters from one chunk to the next. -> new Float32Array. */
+  function audioPost(state, x, rate) {
+    const R = 1 - (TAU * 20) / rate, decay = Math.exp(-1 / (1.5 * rate));
+    let x1 = state.x1 ?? (x.length ? x[0] : 0), y1 = state.y1 ?? 0, env = state.env ?? 0;
+    const out = new Float32Array(x.length);
+    for (let k = 0; k < x.length; k++) {
+      const y = x[k] - x1 + R * y1;
+      x1 = x[k]; y1 = y;
+      env = Math.max(Math.abs(y), env * decay);
+      out[k] = Math.max(-1, Math.min(1, env > 1e-9 ? (0.5 * y) / env : 0));
+    }
+    state.x1 = x1; state.y1 = y1; state.env = env;
+    return out;
+  }
+
+  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, persistence, occupancy, audioPost, KINDS };
 })(typeof window !== 'undefined' ? window : globalThis);
