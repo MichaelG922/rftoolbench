@@ -218,7 +218,7 @@ const SHORTCUTS = [
     ['<kbd>←</kbd> / <kbd>→</kbd>', 'step the playhead'], ['<kbd>F</kbd>', 'follow the playhead on / off'],
   ]],
   ['Selection', [
-    ['<kbd>X</kbd>', 'extract the box to SigMF'], ['<kbd>A</kbd>', 'listen to the box (FM / AM / USB / LSB) / stop'], ['<kbd>T</kbd>', 'Time / IQ view of the box'], ['<kbd>L</kbd>', 'label the box\'s band'],
+    ['<kbd>X</kbd>', 'extract the box to SigMF'], ['<kbd>A</kbd>', 'listen to the box (FM / AM / USB / LSB) / stop'], ['<kbd>E</kbd>', 'run an external tool on the box'], ['<kbd>T</kbd>', 'Time / IQ view of the box'], ['<kbd>L</kbd>', 'label the box\'s band'],
     ['<kbd>Esc</kbd>', 'clear the selection / close a panel'],
   ]],
   ['Time / IQ window', [
@@ -304,7 +304,7 @@ function viewerHtml(uri, csp, nonce) {
         <div class="row"><button id="selzoom">Zoom</button><button id="selplay">Play</button><button id="seltd" title="Power, I/Q and constellation of the box (T)">Time / IQ</button><button id="sellabel" title="Name this frequency span as a band label (L)">Label…</button></div>
         <div class="row"><select id="listenmode" title="Demodulation for Listen"><option value="fm">FM</option><option value="am">AM</option><option value="usb">USB</option><option value="lsb">LSB</option></select><button id="sellisten" title="Demodulate the box and play it, from the playhead if it is inside the box (A)">Listen</button><span id="listennote"></span></div>
         <div class="row" id="labelrow" hidden><input id="labeltext" type="text" placeholder="band name" maxlength="40"><button id="labelok">Add</button></div>
-        <div class="row"><button id="selextract" class="primary" title="Extract the box to a narrowband SigMF file (X)">Extract…</button><button id="selcopy" title="Copy the box as a candidates-file entry (JSON)">Copy candidate</button><button id="selclear" title="Clear selection (Esc)">✕</button></div>
+        <div class="row"><button id="selextract" class="primary" title="Extract the box to a narrowband SigMF file (X)">Extract…</button><button id="seltool" title="Run an external tool (rftoolbench.tools) on the box (E)">Run tool…</button><button id="selcopy" title="Copy the box as a candidates-file entry (JSON)">Copy candidate</button><button id="selclear" title="Clear selection (Esc)">✕</button></div>
       </div>
       <div id="eventpanel" hidden>
         <div class="head"><span id="eventtitle">New energy</span><label><input id="eventshow" type="checkbox" checked> boxes</label><button id="eventclose" title="Hide the list (the boxes stay)">✕</button></div>

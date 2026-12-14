@@ -4,6 +4,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const vscode = require('vscode');
 const formats = require('./iq/formats');
@@ -11,6 +12,7 @@ const { parseDatatype } = require('./iq/datatypes');
 const { ViewerSession, viewerHtml, errorHtml } = require('./session');
 const { parseSi, formatHz } = require('./util');
 const extract = require('./extract');
+const tools = require('./tools');
 const candidates = require('./candidates');
 
 const candidatesKey = (dataPath) => `rftoolbench.candidates:${dataPath}`;
@@ -146,6 +148,7 @@ class IqEditorProvider {
         editMetadata: () => this.editMetadata(document),
         extract: (msg) => this.extract(document, msg.candidate),
         extractAll: (msg) => this.extractAll(document, msg.items),
+        runTool: (msg) => this.runTool(document, msg.candidate),
         saveMarks: (msg) => this.context.workspaceState.update(`rftoolbench.marks:${document.desc.dataPath}`, { markers: msg.markers, bands: msg.bands, mask: msg.mask || null }),
         error: (msg) => console.error('rftoolbench webview:', msg.message),
       },
@@ -262,6 +265,43 @@ class IqEditorProvider {
     const pick = await vscode.window.showInformationMessage(`Extracted ${path.basename(done.meta_path)}: ${note}`, 'Reveal in Explorer', 'Copy path');
     if (pick === 'Reveal in Explorer') vscode.commands.executeCommand('revealInExplorer', meta);
     if (pick === 'Copy path') vscode.env.clipboard.writeText(done.meta_path);
+  }
+
+  /** Runs a configured external tool (rftoolbench.tools) on the box: extracts it to a temporary SigMF at the decimated rate,
+   *  then runs the tool's command, placeholders filled, in a terminal. */
+  async runTool(document, candidate) {
+    const cfg = vscode.workspace.getConfiguration('rftoolbench');
+    const { tools: list, problems } = tools.validateTools(cfg.get('tools'));
+    if (problems.length) vscode.window.showWarningMessage(`RF Toolbench: rftoolbench.tools: ${problems.join('; ')}`);
+    if (!list.length) {
+      const pick = await vscode.window.showInformationMessage(
+        'RF Toolbench: no external tools are set up. Add {"name", "command"} entries to rftoolbench.tools; the command can use '
+        + Object.keys(tools.PLACEHOLDERS).map((k) => `\${${k}}`).join(', ') + '.', 'Open settings');
+      if (pick) vscode.commands.executeCommand('workbench.action.openSettingsJson');
+      return;
+    }
+    const tool = list.length === 1 ? list[0] : (await vscode.window.showQuickPick(
+      list.map((t) => ({ label: t.name, detail: t.command, tool: t })), { title: 'Run which tool on the box?' }))?.tool;
+    if (!tool) return;
+    const { desc, options } = this.extractSetup(document);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rftoolbench-'));
+    const outputBase = path.join(dir, extract.defaultStem(desc, candidate));
+    let done, command;
+    try {
+      done = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Preparing the box for ${tool.name}`, cancellable: true }, (progress, token) => {
+        const abort = new AbortController();
+        token.onCancellationRequested(() => abort.abort());
+        return extract.runExtraction({ desc, candidate, options: options(null), outputBase, signal: abort.signal });
+      });
+      command = tools.expand(tool.command, tools.variables(done, candidate, desc));
+    } catch (e) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      if (e.message !== 'cancelled') vscode.window.showErrorMessage(`RF Toolbench: ${tool.name}: ${e.message}`);
+      return;
+    }
+    const term = vscode.window.createTerminal({ name: `RF Toolbench: ${tool.name}`, cwd: dir });
+    term.show();
+    term.sendText(command);
   }
 
   async editMetadata(document = this.active) {

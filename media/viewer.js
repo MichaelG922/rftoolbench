@@ -1483,6 +1483,7 @@
       case '0': setView(fullView()); break;
       case 'f': $('follow').checked = ui.follow = !ui.follow; break;
       case 'x': extractSelection(); break;
+      case 'e': runTool(); break;
       case 'a': if (audio.active) stopListening(); else startListening(); break;
     }
   });
@@ -1579,6 +1580,8 @@
   onChange('timeaxis', (e) => { ui.timeAxis = e.target.value; Object.keys(dirty).forEach((k) => (dirty[k] = true)); showSelection(); persist(); });
   onChange('overviewToggle', (e) => { ui.overview = e.target.checked; if (ui.overview && !mini.im) requestOverview(); dirty.mini = true; persist(); });
   $('selextract').addEventListener('click', extractSelection);
+  const runTool = () => { if (sel) vscode.postMessage({ type: 'runTool', candidate: candidate() }); };
+  $('seltool').addEventListener('click', runTool);
 
   // ---------- audio monitor ----------
   // The host streams demodulated audio chunks (session.audio); each is scheduled back to back on a Web Audio clock. `chunks` maps

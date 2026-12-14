@@ -98,6 +98,16 @@ number of samples opens with a note suggesting the datatype may be wrong.
     else on the box's strongest stretch. Click the power plot to move it.
   - Nothing is demodulated: there is no carrier recovery, and the timing grid is a view, not a symbol decoder.
   - *Zoom* fits the view to the box. *Play* plays just that span.
+  - *Run tool…* (or **E**) runs your own program on the box. Add tools in your user settings:
+    ```json
+    "rftoolbench.tools": [
+      { "name": "inspectrum", "command": "inspectrum -r ${rate} ${data}" },
+      { "name": "my decoder", "command": "python3 ~/decode.py ${meta} --centre ${frequency}" }
+    ]
+    ```
+    The box is extracted to a temporary SigMF (cf32_le at the decimated rate) and the command runs in a terminal there.
+    Placeholders, each quoted for the shell: `${meta}`, `${data}`, `${base}`, `${rate}`, `${frequency}`, `${bandwidth}`,
+    `${start}`, `${end}`, `${recording}`. The setting is user-only: a workspace's settings cannot add commands.
   - *Listen* (or **A**) demodulates the box as FM, AM, USB or LSB and plays it as audio, from the playhead if it is inside
     the box; the playhead follows what you hear. The box's width is the receiver bandwidth: for USB / LSB put the box's
     lower / upper edge on the suppressed carrier. Levels are automatic (slow AGC). **A** or **Esc** stops.
@@ -254,6 +264,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 |---|---|
 | `util`, `datatypes` | SI parsing / formatting; every sample datatype, both byte orders, aligned and unaligned |
 | `formats`, `formats_edge` | SigMF, `.sdriq`, WAV / RF64, raw, sidecars, file-name metadata, and broken or odd files |
+| `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |
 | `demod` | FM, AM, USB, LSB demodulation of known tones; sideband rejection; audio made in chunks matching audio made whole |
 | `signal` | symbol rate, timing, eye, line spectra, CCDF, persistence and occupancy on synthetic BPSK / QPSK / FSK / noise |
 | `dsp`, `analysis`, `mask` | FFT, windows, view planning, spectrogram rows, measurements, Time / IQ, masks and new-energy search |

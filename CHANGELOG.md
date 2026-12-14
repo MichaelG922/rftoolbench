@@ -7,6 +7,7 @@
   estimated from spectral lines (power envelope for PSK / QAM / ASK, frequency transitions for FSK), typed, or measured by
   dragging across N symbols; a symbol timing grid aligned by maximum-energy timing; an eye diagram; line spectra of |x|²,
   |Δf|, x², x⁴ and x⁸ (symbol rate, PSK order and carrier offset); a power CCDF with PAPR.
+- **External tools:** `rftoolbench.tools` commands run on the selected box (extracted to a temporary SigMF) in a terminal.
 - **Listen:** FM, AM, USB and LSB demodulation of the selected box, streamed from the worker pool to Web Audio; the playhead
   follows the audio.
 - **Persistence spectrum:** how often each level occurs at each frequency over the visible waterfall, behind the traces.
