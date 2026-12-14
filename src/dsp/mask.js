@@ -22,7 +22,20 @@ function maskAt(points, f) {
  *  4-connected -- with one empty row bridged, so a burst flickering between rows stays one event -- into events sorted by start:
  *  [{t0, t1, f0 (absolute Hz), f1, peakDb, excessDb (most above the mask), cells}]. Columns outside the mask's span are not
  *  tested. */
+/** Throws unless `mask` is {binHz > 0, points: at least two {f, db} numbers, sorted by f}. */
+function validateMask(mask) {
+  if (!mask || typeof mask !== 'object') throw new Error('no mask: learn one from the view, or draw a flat one, first');
+  if (!(mask.binHz > 0)) throw new Error('the mask has no bin width');
+  const pts = mask.points;
+  if (!Array.isArray(pts) || pts.length < 2) throw new Error('a mask needs at least two points');
+  for (let i = 0; i < pts.length; i++) {
+    if (!Number.isFinite(pts[i].f) || !Number.isFinite(pts[i].db)) throw new Error(`mask point ${i + 1} is not a number`);
+    if (i && pts[i].f < pts[i - 1].f) throw new Error('mask points must be in frequency order');
+  }
+}
+
 function findEvents(data, plan, centerFreq, mask, { minCells = 2 } = {}) {
+  validateMask(mask);
   const { rows, outCols: cols } = plan;
   const shift = 10 * Math.log10(plan.binHz / mask.binHz);
   const fLo = mask.points[0].f, fHi = mask.points[mask.points.length - 1].f;
@@ -70,4 +83,4 @@ function findEvents(data, plan, centerFreq, mask, { minCells = 2 } = {}) {
   return { events: events.slice(0, MAX_EVENTS), truncated: events.length > MAX_EVENTS, total: events.length };
 }
 
-module.exports = { maskAt, findEvents, MAX_EVENTS };
+module.exports = { maskAt, findEvents, validateMask, MAX_EVENTS };

@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { parseDatatype } = require('./datatypes');
+const { parseSi } = require('../util');
 
 const RAW_EXTENSIONS = {
   '.cu8': 'cu8', '.cs8': 'ci8', '.ci8': 'ci8', '.cs16': 'ci16_le', '.ci16': 'ci16_le', '.sc16': 'ci16_le',
@@ -51,9 +52,13 @@ function describeSigmf(filePath) {
   const d = base('SigMF', stem + '.sigmf-data');
   d.metaPath = metaPath;
   d.sidecarPath = null; // SigMF carries its own metadata
-  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  if (!fs.existsSync(metaPath)) throw new Error(`${path.basename(metaPath)} not found: a SigMF recording needs its metadata file next to the data`);
+  let meta;
+  try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch (e) { throw new Error(`${path.basename(metaPath)} is not valid JSON (${e.message})`); }
+  if (!meta || typeof meta !== 'object') throw new Error(`${path.basename(metaPath)} does not hold a SigMF object`);
   const g = meta.global || {};
-  d.datatype = parseDatatype(g['core:datatype']);
+  if (!g['core:datatype']) throw new Error(`${path.basename(metaPath)} has no global core:datatype`);
+  try { d.datatype = parseDatatype(g['core:datatype']); } catch (e) { throw new Error(`${path.basename(metaPath)}: ${e.message}`); }
   d.sources.datatype = 'sigmf-meta';
   set(d, 'sampleRate', g['core:sample_rate'], 'sigmf-meta');
   const cap = (meta.captures || [])[0] || {};
@@ -167,18 +172,35 @@ function applySidecar(d) {
     d.notes.push(`ignored unreadable sidecar ${path.basename(d.sidecarPath)}: ${e.message}`);
     return;
   }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+    d.notes.push(`ignored sidecar ${path.basename(d.sidecarPath)}: expected a JSON object such as {"sample_rate_hz": 2400000}`);
+    return;
+  }
   const src = path.basename(d.sidecarPath);
   // The sidecar overrides what the file name guesses but not a self-describing header (null / 0 means "unknown").
   // A WAV's centre frequency / start time are only ever guesses (auxi chunk, name), so there the sidecar wins.
   const known = (v) => v !== null && v !== undefined && v !== 0;
   const force = d.format === 'WAV IQ';
-  if (known(meta.sample_rate_hz)) set(d, 'sampleRate', meta.sample_rate_hz, src);
-  for (const [field, key] of [['centerFreq', 'center_frequency_hz'], ['datetime', 'datetime']]) {
-    if (!known(meta[key])) continue;
+  // numbers, or SI strings as a person might type them ("2.4M", "433.92 MHz")
+  const number = (key, min) => {
+    const v = meta[key];
+    if (!known(v)) return null;
+    const x = typeof v === 'number' ? v : parseSi(v);
+    if (Number.isFinite(x) && x >= min) return x;
+    d.notes.push(`${src}: ignored ${key} ${JSON.stringify(v)} (expected a number)`);
+    return null;
+  };
+  const rate = number('sample_rate_hz', Number.MIN_VALUE);
+  if (rate !== null) set(d, 'sampleRate', rate, src);
+  const values = { centerFreq: number('center_frequency_hz', 0), datetime: known(meta.datetime) ? String(meta.datetime) : null };
+  for (const field of ['centerFreq', 'datetime']) {
+    if (values[field] === null) continue;
     if (force) d[field] = null;
-    set(d, field, meta[key], src);
+    set(d, field, values[field], src);
   }
-  if (meta.datatype && (d.format === 'raw IQ')) { d.datatype = parseDatatype(meta.datatype); d.sources.datatype = src; }
+  if (meta.datatype && (d.format === 'raw IQ')) {
+    try { d.datatype = parseDatatype(meta.datatype); d.sources.datatype = src; } catch (e) { d.notes.push(`${src}: ${e.message} (ignored)`); }
+  }
 }
 
 const UNIT = { '': 1, hz: 1, k: 1e3, khz: 1e3, m: 1e6, mhz: 1e6, g: 1e9, ghz: 1e9 };
@@ -232,7 +254,15 @@ function finalise(d) {
   const size = fs.statSync(d.dataPath).size;
   if (d.dataBytes === null) d.dataBytes = size - d.dataOffset;
   d.dataBytes = Math.max(0, Math.min(d.dataBytes, size - d.dataOffset));
-  if (d.datatype) d.sampleCount = Math.floor(d.dataBytes / d.datatype.sampleBytes);
+  if (d.datatype) {
+    d.sampleCount = Math.floor(d.dataBytes / d.datatype.sampleBytes);
+    const extra = d.dataBytes - d.sampleCount * d.datatype.sampleBytes;
+    // a raw file that is not a whole number of samples was often given the wrong datatype
+    if (extra) d.notes.push(`${extra} trailing byte(s) are not a whole ${d.datatype.code} sample and are ignored${d.format === 'raw IQ' ? ' (is the datatype right?)' : ''}`);
+  }
+  if (d.datatype && d.sampleCount === 0) {
+    throw new Error(`${path.basename(d.dataPath)} holds no complete ${d.datatype.code} samples (${d.dataBytes} byte(s) of data)`);
+  }
   d.missing = [];
   if (!d.datatype) d.missing.push('datatype');
   if (!d.sampleRate) d.missing.push('sampleRate');

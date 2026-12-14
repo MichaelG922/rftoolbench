@@ -162,3 +162,21 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 1px s
 #readout { font-variant-numeric: tabular-nums; color: var(--axis-fg); min-width: 24em; text-align: right; white-space: nowrap; overflow: hidden; }
 
 #missing { padding: 24px; }
+
+#helpbtn { min-width: 22px; font-weight: 600; }
+#helppanel {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(920px, 92vw); max-height: 86vh;
+  z-index: 20; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--vscode-editorWidget-background, #252526); color: var(--vscode-editorWidget-foreground, inherit);
+  border: 1px solid var(--vscode-editorWidget-border, #454545); border-radius: 4px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
+}
+#helppanel .head { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; font-weight: 600; border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+#helppanel .body { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); align-items: start; gap: 14px 28px; padding: 12px 16px; overflow: auto; }
+#helppanel table { border-collapse: collapse; width: 100%; }
+#helppanel caption { text-align: left; font-weight: 600; padding-bottom: 4px; }
+#helppanel th { text-align: left; font-weight: normal; white-space: nowrap; padding: 2px 12px 2px 0; color: var(--vscode-foreground); }
+#helppanel td { color: var(--axis-fg); padding: 2px 0; }
+kbd {
+  font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; padding: 0 4px; border-radius: 3px;
+  border: 1px solid var(--vscode-keybindingLabel-border, #555); background: var(--vscode-keybindingLabel-background, rgba(128, 128, 128, 0.17));
+}

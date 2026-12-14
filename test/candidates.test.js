@@ -56,3 +56,40 @@ test('the schema in docs/ matches what the loader reads', () => {
   assert.deepStrictEqual(item.required.sort(), ['bandwidth_hz', 'end_time_s', 'frequency_hz', 'start_time_s']);
   for (const k of ['id', 'label', 'records']) assert.ok(item.properties[k], k);
 });
+
+test('negative bandwidths and non-numbers are skipped; numeric ids become strings; empty labels are dropped', () => {
+  const dir = tmpdir();
+  const l = candidates.load(write(dir, 'mixed.json', { candidates: [
+    { id: 7, frequency_hz: 1e6, bandwidth_hz: 0, start_time_s: 0, end_time_s: 1, label: '' },
+    { frequency_hz: 1e6, bandwidth_hz: -10, start_time_s: 0, end_time_s: 1 },
+    { frequency_hz: '1e6', bandwidth_hz: 10, start_time_s: 0, end_time_s: 1 },
+    { frequency_hz: 1e6, bandwidth_hz: 10, start_time_s: 0, end_time_s: Infinity },
+    null, 'text', 42,
+  ] }));
+  assert.strictEqual(l.candidates.length, 1);
+  assert.strictEqual(l.skipped, 6);
+  assert.deepStrictEqual(l.candidates[0], { id: '7', f0: 1e6, f1: 1e6, t0: 0, t1: 1 });
+});
+
+test('invalid JSON is reported with the file name; a missing file keeps its ENOENT code', () => {
+  const dir = tmpdir();
+  assert.throws(() => candidates.load(write(dir, 'broken.json', '{"candidates": [')), /broken\.json is not valid JSON/);
+  assert.throws(() => candidates.load(path.join(dir, 'nope.json')), (e) => e.code === 'ENOENT');
+});
+
+test('very long lists are truncated at MAX_CANDIDATES, keeping the earliest', () => {
+  const dir = tmpdir();
+  const n = candidates.MAX_CANDIDATES + 5;
+  const list = Array.from({ length: n }, (_, i) => ({ frequency_hz: 1e6, bandwidth_hz: 1e3, start_time_s: n - i, end_time_s: n - i + 0.5 }));
+  const l = candidates.load(write(dir, 'many.json', list));
+  assert.strictEqual(l.candidates.length, candidates.MAX_CANDIDATES);
+  assert.strictEqual(l.total, n);
+  assert.strictEqual(l.truncated, true);
+  assert.strictEqual(l.candidates[0].t0, 1);
+});
+
+test('check: a recording without a known sample rate only compares names', () => {
+  const l = { recording: '/x/a.cs8', capture: { sample_rate_hz: 1e6 }, candidates: [{ f0: 0, f1: 1, t0: 1e9, t1: 1e9 }] };
+  assert.deepStrictEqual(candidates.check(l, { dataPath: '/y/a.cs8', sampleRate: null, centerFreq: 0, sampleCount: 0 }), []);
+  assert.deepStrictEqual(candidates.check({ ...l, recording: '/x/a.sigmf-meta' }, { dataPath: '/x/a.sigmf-data', sampleRate: null }), [], 'a SigMF pair is one recording');
+});

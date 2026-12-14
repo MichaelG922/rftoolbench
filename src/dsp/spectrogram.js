@@ -28,8 +28,10 @@ function planView(desc, req, maxFft = 262144) {
   const f0 = clamp(req.f0, -fs / 2, fs / 2), f1 = clamp(req.f1, f0, fs / 2);
   // auto: the largest FFT with no more bins in view than device pixels, so the image is only ever scaled up (smoothly) and a
   // narrow signal is never dropped by downscaling; a larger fixed FFT is max-pooled down to `cols` instead.
-  let n = req.fftSize && req.fftSize !== 'auto' ? +req.fftSize : prevPow2((fs * cols) / Math.max(1e-9, f1 - f0));
-  n = clamp(n, MIN_FFT, Math.max(MIN_FFT, maxFft));
+  const fixed = req.fftSize && req.fftSize !== 'auto' ? +req.fftSize : NaN;
+  // a fixed size must be a power of two for the radix-2 FFT: round anything else down to one
+  let n = fixed > 0 ? prevPow2(fixed) : prevPow2((fs * cols) / Math.max(1e-9, f1 - f0));
+  n = clamp(n, MIN_FFT, Math.max(MIN_FFT, prevPow2(maxFft))); // the setting may not be a power of two
   const binHz = fs / n;
   // shifted bin s is centred on (s - n/2) * binHz
   let binLo = clamp(Math.floor(f0 / binHz + n / 2), 0, n - 1);

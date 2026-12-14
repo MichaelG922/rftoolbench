@@ -2,12 +2,13 @@
 // The IQ viewer custom editor: one IqDocument per recording (its descriptor), one webview panel + ViewerSession (session.js)
 // per open editor. This file is the VS Code glue: panel setup, clipboard, metadata prompts and the sidecar.
 
+const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const vscode = require('vscode');
 const formats = require('./iq/formats');
 const { parseDatatype } = require('./iq/datatypes');
-const { ViewerSession, viewerHtml } = require('./session');
+const { ViewerSession, viewerHtml, errorHtml } = require('./session');
 const { parseSi, formatHz } = require('./util');
 const extract = require('./extract');
 const candidates = require('./candidates');
@@ -16,9 +17,11 @@ const candidatesKey = (dataPath) => `rftoolbench.candidates:${dataPath}`;
 const JSON_FILTER = { 'Candidates (JSON)': ['json'], 'All files': ['*'] };
 
 class IqDocument {
-  constructor(uri, desc) {
+  /** `error`: why the recording could not be described (the editor then shows an error page instead of the viewer). */
+  constructor(uri, desc, error = null) {
     this.uri = uri;
     this.desc = desc;
+    this.error = error;
     this.sessions = new Set();
   }
   dispose() {}
@@ -42,7 +45,7 @@ class IqEditorProvider {
     }
     let list;
     try { list = candidates.load(uri.fsPath); } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: ${e.message}`); return; }
-    let recording = list.recording && require('fs').existsSync(list.recording) ? list.recording : null;
+    let recording = list.recording && fs.existsSync(list.recording) ? list.recording : null;
     if (!recording) {
       const why = list.recording ? `${list.recording} is not available` : 'the file does not name its recording';
       const picked = await vscode.window.showOpenDialog({
@@ -52,7 +55,11 @@ class IqEditorProvider {
       if (!picked) return;
       recording = picked[0].fsPath;
     }
-    const dataPath = formats.describe(recording).dataPath;
+    let dataPath;
+    try { dataPath = formats.describe(recording).dataPath; } catch (e) {
+      vscode.window.showErrorMessage(`RF Toolbench: cannot open ${path.basename(recording)}: ${e.message}`);
+      return;
+    }
     await this.context.workspaceState.update(candidatesKey(dataPath), uri.fsPath);
     for (const d of this.documents) if (d.desc.dataPath === dataPath) for (const s of d.sessions) s.showCandidates(uri.fsPath);
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(recording), 'rftoolbench.iqViewerOptional');
@@ -72,12 +79,50 @@ class IqEditorProvider {
   }
 
   async openCustomDocument(uri) {
-    let desc = formats.describe(uri.fsPath);
+    let desc;
+    try { desc = formats.describe(uri.fsPath); } catch (e) { return new IqDocument(uri, null, e.message); }
     if (desc.missing.length) desc = (await promptMetadata(desc)) || desc;
     return new IqDocument(uri, desc);
   }
 
   async resolveCustomEditor(document, panel) {
+    if (document.error) this.showError(document, panel); else this.showViewer(document, panel);
+  }
+
+  /** The page shown when the recording could not be read: the reason, hints, and Try again / Reopen with… buttons. */
+  showError(document, panel) {
+    const webview = panel.webview;
+    webview.options = { enableScripts: true, localResourceRoots: [] };
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const csp = `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';`;
+    const file = document.uri.fsPath;
+    const metaPath = /\.sigmf-(meta|data)$/i.test(file) ? file.replace(/\.sigmf-(meta|data)$/i, '.sigmf-meta') : null;
+    webview.html = errorHtml(path.basename(file), document.error, csp, nonce, { metaPath: metaPath && fs.existsSync(metaPath) ? metaPath : null });
+    const sub = webview.onDidReceiveMessage(async (m) => {
+      if (m.type === 'retry') {
+        let desc;
+        try { desc = formats.describe(file); } catch (e) {
+          document.error = e.message;
+          this.showError(document, panel);
+          sub.dispose();
+          vscode.window.showWarningMessage(`RF Toolbench: still cannot open ${path.basename(file)}: ${e.message}`);
+          return;
+        }
+        if (desc.missing.length) desc = (await promptMetadata(desc)) || desc;
+        document.desc = desc;
+        document.error = null;
+        sub.dispose();
+        this.showViewer(document, panel);
+      } else if (m.type === 'openMeta' && metaPath) {
+        vscode.window.showTextDocument(vscode.Uri.file(metaPath), { viewColumn: vscode.ViewColumn.Beside });
+      } else if (m.type === 'reopenWith') {
+        vscode.commands.executeCommand('workbench.action.reopenWithEditor', document.uri);
+      }
+    });
+    panel.onDidDispose(() => sub.dispose());
+  }
+
+  showViewer(document, panel) {
     const webview = panel.webview;
     const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
     webview.options = { enableScripts: true, localResourceRoots: [media] };
@@ -128,7 +173,7 @@ class IqEditorProvider {
     const options = (outputRate) => ({
       bandwidth_margin: cfg.get('extract.bandwidthMargin', 2), output_rate: outputRate, guard_s: cfg.get('extract.guardSeconds', 0),
     });
-    return { cfg, desc, roots, margin: cfg.get('extract.bandwidthMargin', 2), options };
+    return { cfg, desc, roots, margin: Math.max(1, cfg.get('extract.bandwidthMargin', 2)), options };
   }
 
   /** Asks for the output sample rate. -> null (the decimated rate), a rate in Hz, or undefined if cancelled. */
@@ -220,6 +265,7 @@ class IqEditorProvider {
   }
 
   async editMetadata(document = this.active) {
+    if (document && !document.desc) { vscode.window.showWarningMessage(`RF Toolbench: ${path.basename(document.uri.fsPath)} could not be read: ${document.error}`); return; }
     if (!document) { vscode.window.showWarningMessage('RF Toolbench: open a recording in the IQ viewer first.'); return; }
     if (document.desc.format === 'SigMF') {
       vscode.window.showInformationMessage('RF Toolbench: a SigMF recording\'s metadata lives in its .sigmf-meta -- edit that file.');

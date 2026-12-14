@@ -24,7 +24,12 @@ plus `datatype` such as `ci16_le` for extension-less raw files). File-name patte
 (`g001_912.6M_2359.3k.cs16`), gqrx (`gqrx_YYYYMMDD_HHMMSS_<f>_<rate>_fc.raw`), SDR# and SDR++.
 
 If the sample rate (or, for `.raw`, the sample format) is unknown, the viewer asks for it and offers to save the answer as a sidecar.
-*Metadata…* (or the command **RF Toolbench: Edit Recording Metadata**) changes it later.
+*Metadata…* (or the gear button in the editor title bar, or the command **RF Toolbench: Edit Recording Metadata**) changes
+it later. In a sidecar, rates and frequencies may be numbers or strings such as `"2.4M"` or `"433.92 MHz"`.
+
+If a recording cannot be read (a broken `.sigmf-meta`, an `.sdriq` with a bad header, an empty file…), the editor shows what
+went wrong with likely fixes, a *Try again* button, and *Reopen with…* for another editor. A raw file whose size is not a whole
+number of samples opens with a note suggesting the datatype may be wrong.
 
 ## Using the viewer
 
@@ -59,6 +64,7 @@ If the sample rate (or, for `.raw`, the sample format) is unknown, the viewer as
 - **Overview:** a minimap of the whole recording in the waterfall's top-right corner, with the current view boxed and the
   playhead marked. Drag the box or click to move. It hides at full view. The transport bar shows the view span
   (`View 7.2 s × 540 kHz`).
+- **Shortcuts:** press **?** (or the *?* button in the toolbar) for a list of every keyboard and mouse shortcut.
 - **Playback:** Space plays / pauses at 0.01×–100×. *Follow* pages the view to keep the playhead visible.
   - Keys: Home / End, ← / →, `+` / `-` zoom time, `0` resets, `F` toggles follow, Esc clears the selection (or closes Time / IQ).
   - Box and marker keys: `X` extract, `T` Time / IQ, `L` label, `M` / `P` markers, Delete removes the last marker.
@@ -213,12 +219,26 @@ webview (media/viewer.js)         extension host (src/)                       wo
 No build step and no dependencies: the tests use Node's built-in runner (Node 18 or later; VS Code's own bundled Node works).
 
 ```bash
-node --test test/*.test.js                               # FFT, formats, reader, spectrogram, pool, extraction, candidates
+node --test test/*.test.js                               # ~110 unit tests, ~3 s (see below)
 node tools/devserver.js <recording> [--candidates FILE]  # the viewer in a browser, same host code (UI work / tests)
 python3 tools/package_vsix.py                            # -> dist/rftoolbench-<version>.vsix (no Node tooling needed)
 npx @vscode/vsce package                                 # or the standard packager (honours .vscodeignore)
 code --install-extension dist/rftoolbench-<version>.vsix # then: Developer: Reload Window
 ```
+
+The tests use synthetic recordings written to a temporary folder, so they need no sample data:
+
+| File | Covers |
+|---|---|
+| `util`, `datatypes` | SI parsing / formatting; every sample datatype, both byte orders, aligned and unaligned |
+| `formats`, `formats_edge` | SigMF, `.sdriq`, WAV / RF64, raw, sidecars, file-name metadata, and broken or odd files |
+| `dsp`, `analysis`, `mask` | FFT, windows, view planning, spectrogram rows, measurements, Time / IQ, masks and new-energy search |
+| `channelize`, `extract`, `extract_plan` | the decimator and resampler against direct reference implementations, extraction end to end, refusals |
+| `pool`, `session` | worker pool (including a worker dying mid-job), the host side of the viewer message by message, the error page |
+| `candidates` | the candidates file format and its checks |
+| `package` | `package.json` against the code (commands, editors, settings), every element the webview uses exists in the page, shortcuts in the help are handled |
+
+If `node` is not on your PATH, a VS Code remote server's bundled one works: `~/.vscode-server/cli/servers/*/server/node`.
 
 To debug: open this folder in VS Code and press F5 (*Run RF Toolbench*). That starts an Extension Development Host; open a
 recording there.

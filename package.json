@@ -113,7 +113,8 @@
       {
         "command": "rftoolbench.editMetadata",
         "title": "Edit Recording Metadata (sample rate, centre frequency, format)",
-        "category": "RF Toolbench"
+        "category": "RF Toolbench",
+        "icon": "$(settings-gear)"
       },
       {
         "command": "rftoolbench.openCandidates",
@@ -137,6 +138,17 @@
         {
           "command": "rftoolbench.openIq",
           "when": "false"
+        },
+        {
+          "command": "rftoolbench.editMetadata",
+          "when": "activeCustomEditorId == rftoolbench.iqViewer || activeCustomEditorId == rftoolbench.iqViewerOptional"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "rftoolbench.editMetadata",
+          "when": "activeCustomEditorId == rftoolbench.iqViewer || activeCustomEditorId == rftoolbench.iqViewerOptional",
+          "group": "navigation"
         }
       ]
     },
@@ -153,27 +165,50 @@
             "gray"
           ],
           "default": "nightfire",
-          "description": "Waterfall colour map."
+          "description": "Waterfall colour map.",
+          "enumDescriptions": [
+            "Navy noise floor through purple and red to gold (default)",
+            "Google's rainbow-like turbo map",
+            "Perceptually uniform blue-green-yellow",
+            "Perceptually uniform black-red-yellow",
+            "Grey scale"
+          ]
         },
         "rftoolbench.maxFftSize": {
           "type": "number",
           "default": 262144,
-          "description": "Largest FFT the automatic resolution may pick when zoomed in on frequency."
+          "enum": [
+            4096,
+            8192,
+            16384,
+            32768,
+            65536,
+            131072,
+            262144,
+            524288,
+            1048576
+          ],
+          "markdownDescription": "Largest FFT the automatic resolution may pick when zoomed in on frequency. Larger sizes resolve narrower signals but cost more memory and time per row."
         },
         "rftoolbench.workers": {
-          "type": "number",
+          "type": "integer",
           "default": 0,
-          "description": "Spectrogram worker threads (0 = CPU count - 1, at most 16)."
+          "minimum": 0,
+          "maximum": 16,
+          "markdownDescription": "Spectrogram worker threads (`0` = CPU count − 1, at most 16). Takes effect after a window reload."
         },
         "rftoolbench.extract.bandwidthMargin": {
           "type": "number",
           "default": 2.0,
-          "description": "Extraction output rate = selected bandwidth × this (integer decimation)."
+          "minimum": 1,
+          "maximum": 20,
+          "markdownDescription": "Extraction output rate = selected bandwidth × this (integer decimation). Values below 1 would alias the signal and are treated as 1."
         },
         "rftoolbench.extract.guardSeconds": {
           "type": "number",
           "default": 0,
-          "description": "Seconds of padding kept either side of the selected time span."
+          "description": "Seconds of padding kept either side of the selected time span.",
+          "minimum": 0
         },
         "rftoolbench.extract.directory": {
           "type": "string",

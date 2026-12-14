@@ -1,0 +1,169 @@
+'use strict';
+// The viewer's host side (src/session.js), driven the way the webview drives it: messages in, messages out.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { ViewerSession, errorHtml, errorHints } = require('../src/session');
+const { Pool } = require('../src/dsp/pool');
+const { describe } = require('../src/iq/formats');
+const { tmpdir, tones, encode } = require('./fixtures');
+
+const FS = 1e6;
+
+function setup(t, { desc, options = {} } = {}) {
+  const dir = tmpdir();
+  if (!desc) {
+    const p = path.join(dir, 'sess_100MHz_1Msps.cf32');
+    fs.writeFileSync(p, encode(tones(1 << 17, FS, [{ f: 100e3, amp: 0.5 }]), 'cf32_le'));
+    desc = describe(p);
+  }
+  const pool = new Pool(2);
+  const posted = [];
+  const s = new ViewerSession(pool, () => desc, (m) => posted.push(m), {
+    fileName: 'shown-name.cf32', maxFft: () => 262144, settings: () => ({ colormap: 'viridis' }), handlers: {}, ...options,
+  });
+  t.after(() => { s.dispose(); pool.dispose(); });
+  return { s, posted, desc, dir, pool, of: (type) => posted.filter((m) => m.type === type) };
+}
+
+test('ready -> init with the recording info, settings, windows and saved marks', async (t) => {
+  const marks = { markers: [{ f: 100.1e6 }], bands: [], mask: null };
+  const { s, of } = setup(t, { options: { loadMarks: () => marks } });
+  await s.handle({ type: 'ready' });
+  const [init] = of('init');
+  assert.ok(init);
+  assert.strictEqual(init.info.fileName, 'shown-name.cf32');
+  assert.strictEqual(init.info.sampleRate, FS);
+  assert.strictEqual(init.info.centerFreq, 100e6);
+  assert.strictEqual(init.info.duration, (1 << 17) / FS);
+  assert.deepStrictEqual(init.info.missing, []);
+  assert.strictEqual(init.settings.colormap, 'viridis');
+  assert.ok(init.windows.includes('hann') && init.windows.includes('blackmanharris'));
+  assert.deepStrictEqual(init.marks, marks);
+});
+
+test('view: plan, then every row exactly once, then viewDone', async (t) => {
+  const { s, of } = setup(t);
+  await s.handle({ type: 'view', viewId: 7, t0: 0, t1: 0.1, f0: -5e5, f1: 5e5, rows: 100, cols: 400, fftSize: 'auto', window: 'hann', detail: 'auto' });
+  const [plan] = of('plan');
+  assert.strictEqual(plan.viewId, 7);
+  const seen = new Set();
+  for (const m of of('rows')) {
+    assert.strictEqual(m.viewId, 7);
+    assert.strictEqual(m.mean.length, m.rows.length * plan.plan.outCols);
+    for (const r of m.rows) { assert.ok(!seen.has(r), `row ${r} twice`); seen.add(r); }
+  }
+  assert.strictEqual(seen.size, 100);
+  assert.strictEqual(of('viewDone').length, 1);
+});
+
+test('overview uses its own messages and channel, so it does not cancel the main view', async (t) => {
+  const { s, of } = setup(t);
+  const req = { t0: 0, t1: 0.13, f0: -5e5, f1: 5e5, rows: 40, cols: 200, fftSize: 'auto' };
+  await Promise.all([s.handle({ type: 'view', viewId: 1, ...req }), s.handle({ type: 'overview', viewId: 1, ...req })]);
+  assert.strictEqual(of('viewDone').length, 1);
+  assert.strictEqual(of('overviewDone').length, 1);
+  assert.strictEqual(of('overviewRows').reduce((n, m) => n + m.rows.length, 0), 40);
+});
+
+test('spectrum, measure and timedomain answer with the request id', async (t) => {
+  const { s, of } = setup(t);
+  await s.handle({ type: 'spectrum', reqId: 3, t: 0.05, integ: 0.01, f0: -5e5, f1: 5e5, cols: 300, fftSize: 'auto' });
+  const [sp] = of('spectrum');
+  assert.strictEqual(sp.reqId, 3);
+  assert.strictEqual(sp.mean.length, sp.plan.outCols);
+  await s.handle({ type: 'measure', reqId: 4, t0: 0, t1: 0.1, f0: 90e3, f1: 110e3 });
+  assert.strictEqual(of('measureResult')[0].reqId, 4);
+  assert.ok(Math.abs(of('measureResult')[0].result.peakFreq - 100e3) < 1e3);
+  await s.handle({ type: 'timedomain', reqId: 5, t0: 0, t1: 0.1, f0: 90e3, f1: 110e3, focus: null });
+  assert.strictEqual(of('timedomainResult')[0].reqId, 5);
+});
+
+test('nothing is computed while the sample rate is unknown', async (t) => {
+  const p = path.join(tmpdir(), 'mystery.cf32');
+  fs.writeFileSync(p, Buffer.alloc(800));
+  const { s, posted } = setup(t, { desc: describe(p) });
+  await s.handle({ type: 'view', viewId: 1, t0: 0, t1: 1, f0: -1, f1: 1, rows: 10, cols: 100 });
+  await s.handle({ type: 'spectrum', reqId: 1, t: 0 });
+  await s.handle({ type: 'measure', reqId: 1, t0: 0, t1: 1, f0: 0, f1: 1 });
+  await s.handle({ type: 'maskScan', reqId: 1, mask: { binHz: 1, points: [{ f: 0, db: 0 }, { f: 1, db: 0 }] } });
+  assert.deepStrictEqual(posted, []);
+});
+
+test('a bad mask is answered with an error message, not a crash', async (t) => {
+  const { s, of } = setup(t);
+  await s.handle({ type: 'maskScan', reqId: 1, mask: { binHz: 1000, points: [{ f: 100e6, db: -60 }] } });
+  assert.match(of('error')[0].message, /at least two points/);
+  await s.handle({ type: 'maskScan', reqId: 2, mask: { binHz: 1000, points: [{ f: 1e9, db: -60 }, { f: 1.1e9, db: -60 }] } });
+  assert.match(of('error')[1].message, /does not overlap/);
+  await s.handle({ type: 'maskScan', reqId: 3 });
+  assert.match(of('error')[2].message, /no mask/);
+});
+
+test('candidates: picked, remembered, re-shown at init, cleared; a vanished file is forgotten quietly', async (t) => {
+  let remembered = null;
+  const dir = tmpdir();
+  const file = path.join(dir, 'cands.json');
+  fs.writeFileSync(file, JSON.stringify([{ id: 'a', frequency_hz: 100.1e6, bandwidth_hz: 10e3, start_time_s: 0, end_time_s: 0.05 }]));
+  const { s, of } = setup(t, {
+    options: { pickCandidates: async () => file, candidatesFile: () => remembered, rememberCandidates: (f) => { remembered = f; } },
+  });
+  await s.handle({ type: 'pickCandidates' });
+  assert.strictEqual(remembered, file);
+  const [c] = of('candidates');
+  assert.strictEqual(c.name, 'cands.json');
+  assert.deepStrictEqual(c.candidates.map((x) => x.id), ['a']);
+  assert.deepStrictEqual(c.notes, []);
+  await s.handle({ type: 'ready' });
+  assert.strictEqual(of('candidates').length, 2, 'the remembered file comes back after init');
+  await s.handle({ type: 'clearCandidates' });
+  assert.strictEqual(remembered, null);
+  remembered = path.join(dir, 'gone.json');
+  await s.handle({ type: 'ready' });
+  assert.strictEqual(of('candidates').length, 2, 'nothing posted for a remembered file that has gone');
+  assert.strictEqual(remembered, null, 'and it is forgotten');
+});
+
+test('candidates that cannot be read are reported by name', (t) => {
+  const { s, of, dir } = setup(t);
+  s.showCandidates(path.join(dir, 'missing.json'));
+  assert.strictEqual(of('candidates')[0].error, 'missing.json not found');
+  const bad = path.join(dir, 'bad.json');
+  fs.writeFileSync(bad, '{"candidates": [');
+  s.showCandidates(bad);
+  assert.match(of('candidates')[1].error, /bad\.json is not valid JSON/);
+});
+
+test('other messages go to the host handlers; a throwing handler becomes an error message; unknown ones are ignored', async (t) => {
+  const calls = [];
+  const { s, of } = setup(t, {
+    options: { handlers: { copy: async (m) => calls.push(m.text), extract: async () => { throw new Error('disk full'); } } },
+  });
+  await s.handle({ type: 'copy', text: 'hello' });
+  await s.handle({ type: 'extract', candidate: {} });
+  await s.handle({ type: 'no-such-message' });
+  assert.deepStrictEqual(calls, ['hello']);
+  assert.deepStrictEqual(of('error').map((m) => m.message), ['disk full']);
+});
+
+test('dispose releases the session\'s three channels for reuse', (t) => {
+  const { s, pool } = setup(t);
+  const mine = [s.channel, s.overviewChannel, s.scanChannel];
+  s.dispose();
+  assert.deepStrictEqual([...pool.freeChannels].sort(), mine.sort());
+  s.dispose = () => {}; // already done (the t.after hook calls it again)
+});
+
+test('error page: escapes the message, offers fixes, and posts its buttons', () => {
+  const html = errorHtml('a<b>.sigmf-data', 'x.sigmf-meta is not valid JSON (<oops> & "more")', "default-src 'none'", 'N0NCE', { metaPath: '/x.sigmf-meta' });
+  assert.ok(!html.includes('<oops>') && html.includes('&lt;oops&gt; &amp; &quot;more&quot;'));
+  assert.ok(html.includes('a&lt;b&gt;.sigmf-data'));
+  for (const id of ['retry', 'openMeta', 'reopenWith']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.ok(html.includes('<script nonce="N0NCE">') && html.includes('<style nonce="N0NCE">'));
+  assert.ok(!errorHtml('a.cs8', 'boom', '', 'n').includes('id="openMeta"'), 'no metadata button without a .sigmf-meta');
+  assert.match(errorHints('.sdriq header CRC mismatch', 'a.sdriq').join(' '), /checksum/);
+  assert.match(errorHints('a.cs16 holds no complete ci16_le samples', 'a.cs16').join(' '), /empty/);
+  assert.match(errorHints('WAV has 1 channel(s)', 'a.wav').join(' '), /2-channel/);
+  assert.ok(errorHints('anything', 'x.bin').length >= 1);
+});

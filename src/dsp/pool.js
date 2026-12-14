@@ -14,6 +14,7 @@ const { rowPasses } = require('./spectrogram');
 const MAX_CHANNELS = 256;
 const ROWS_PER_CHUNK = 8;
 const IO_LOCK_SLOT = MAX_CHANNELS; // generations[IO_LOCK_SLOT]: the workers' shared read lock (reader.js)
+const WORKER = path.join(__dirname, 'worker.js');
 
 class Pool {
   constructor(size) {
@@ -26,18 +27,41 @@ class Pool {
     this.nextId = 1;
     this.nextChannel = 0;
     this.freeChannels = [];
+    this.disposed = false;
   }
 
   start() {
     if (this.workers.length) return;
-    for (let i = 0; i < this.size; i++) {
-      const w = new Worker(path.join(__dirname, 'worker.js'));
-      w.postMessage({ type: 'init', generations: this.generations.buffer });
-      w.on('message', (m) => this.onResult(w, m));
-      w.on('error', (e) => console.error('rftoolbench worker error', e));
-      this.workers.push(w);
-      this.idle.push(w);
+    for (let i = 0; i < this.size; i++) this.spawn();
+  }
+
+  /** One worker. If it dies (an uncaught error, out of memory), the job it held is rejected rather than left hanging, and a
+   *  replacement takes its place. */
+  spawn() {
+    const w = new Worker(WORKER);
+    w.postMessage({ type: 'init', generations: this.generations.buffer });
+    w.on('message', (m) => this.onResult(w, m));
+    w.on('error', (e) => this.onDeath(w, e));
+    w.on('exit', (code) => { if (code !== 0 || this.workers.includes(w)) this.onDeath(w, new Error(`spectrogram worker exited with code ${code}`)); });
+    this.workers.push(w);
+    this.idle.push(w);
+    return w;
+  }
+
+  onDeath(w, err) {
+    if (!this.workers.includes(w)) return; // already handled (an 'error' is followed by an 'exit'), or disposed
+    this.workers = this.workers.filter((x) => x !== w);
+    this.idle = this.idle.filter((x) => x !== w);
+    for (const [id, entry] of this.pending) {
+      if (entry.worker !== w) continue;
+      this.pending.delete(id);
+      entry.job.reject(new Error(`worker failed: ${err && err.message ? err.message : err}`));
     }
+    // it may have died holding the read lock: free it, or every other worker would wait on it for ever (at worst two reads
+    // then overlap once, which only costs a seek)
+    Atomics.store(this.generations, IO_LOCK_SLOT, 0);
+    Atomics.notify(this.generations, IO_LOCK_SLOT);
+    if (!this.disposed) { this.spawn(); this.dispatch(); }
   }
 
   allocChannel() {
@@ -53,6 +77,7 @@ class Pool {
   generation(ch) { return Atomics.load(this.generations, ch); }
 
   run(task, { urgent = false } = {}) {
+    if (this.disposed) return Promise.resolve({ cancelled: true });
     this.start();
     return new Promise((resolve, reject) => {
       const job = { id: this.nextId++, task, resolve, reject };
@@ -118,10 +143,14 @@ class Pool {
   }
 
   dispose() {
-    for (const w of this.workers) w.terminate();
+    this.disposed = true;
+    const workers = this.workers;
     this.workers = []; this.idle = [];
+    for (const w of workers) w.terminate();
     for (const job of this.queue) job.resolve({ cancelled: true });
+    for (const { job } of this.pending.values()) job.resolve({ cancelled: true });
     this.queue = [];
+    this.pending.clear();
   }
 }
 

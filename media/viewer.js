@@ -21,7 +21,7 @@
     // 10 log10 of the ratio, and the range follows it so noise keeps its colour
     rangeBinHz: saved.rangeBinHz ?? null,
     speed: saved.speed || 1, colormapChosen: !!saved.colormapChosen, follow: true, peakHold: false, avgTrace: true,
-    liveTrace: true, minHold: false, avgDepth: saved.avgDepth || 8, refDiff: false, maskEdit: false,
+    liveTrace: true, minHold: false, avgDepth: saved.avgDepth || 8, refDiff: false, maskEdit: false, helpSeen: !!saved.helpSeen,
   };
   let lut = null;
   let view = null; // {t0, t1, f0, f1}: seconds from start, Hz relative to the centre frequency
@@ -87,7 +87,7 @@
     vscode.setState({
       fileName: info && info.fileName, view, t: play.t, fft: ui.fft, window: ui.window, detail: ui.detail, rowmode: ui.rowmode,
       colormap: ui.colormap, colormapChosen: ui.colormapChosen, dbMin: ui.dbMin, dbMax: ui.dbMax, rangeBinHz: ui.rangeBinHz, speed: ui.speed,
-      timeAxis: ui.timeAxis, overview: ui.overview, avgDepth: ui.avgDepth,
+      timeAxis: ui.timeAxis, overview: ui.overview, avgDepth: ui.avgDepth, helpSeen: ui.helpSeen,
     });
   }
 
@@ -576,7 +576,7 @@
   }
 
   function readout() {
-    if (!hover || !view) { $('readout').textContent = ''; return; }
+    if (!hover || !view) { $('readout').textContent = ui.helpSeen ? '' : 'Tip: press ? for keyboard and mouse shortcuts'; return; }
     const r = wfCss(), f = xToF(hover.x, r.width), t = yToT(hover.y, r.height);
     if (hover.y < 0) { // over the spectrum
       const p = spec.plan, col = p ? Math.floor((f - p.freqLo) / p.colHz) : -1;
@@ -1258,9 +1258,21 @@
   }
   sp.addEventListener('dblclick', () => { const f = fullView(); setView({ ...view, f0: f.f0, f1: f.f1 }); });
 
+  // ---------- help overlay ----------
+  function showHelp(on = $('helppanel').hidden) {
+    $('helppanel').hidden = !on;
+    if (on && !ui.helpSeen) { ui.helpSeen = true; persist(); }
+    if (on) $('helpclose').focus(); else $('overlay').focus();
+  }
+  $('helpbtn').addEventListener('click', () => showHelp());
+  $('helpclose').addEventListener('click', () => showHelp(false));
+
   document.addEventListener('keydown', (e) => {
+    const typing = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName);
+    if (e.key === '?' && !typing) { e.preventDefault(); showHelp(); return; }
+    if (e.key === 'Escape' && !$('helppanel').hidden) { showHelp(false); return; }
     if (!info || info.missing.length) return;
-    if (['INPUT', 'SELECT'].includes(document.activeElement.tagName) && e.key !== 'Escape') return;
+    if (typing && e.key !== 'Escape') return;
     const span = view.t1 - view.t0;
     switch (e.key) {
       case ' ': e.preventDefault(); setPlaying(!play.playing); break;

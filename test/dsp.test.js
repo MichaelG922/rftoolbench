@@ -152,3 +152,46 @@ test('window sums', () => {
   assert.strictEqual(windowFor('rect', 16).sum, 16);
   assert.ok(Math.abs(windowFor('hann', 1024).sum - 512) < 1e-9);
 });
+
+test('planView: odd FFT sizes and settings are rounded to powers of two; rows, cols and the time span are clamped', () => {
+  const d = { sampleRate: 1e6, sampleCount: 1e6 };
+  assert.strictEqual(planView(d, { t0: 0, t1: 1, f0: -5e5, f1: 5e5, rows: 10, cols: 500, fftSize: 1000 }).fftSize, 512);
+  assert.strictEqual(planView(d, { t0: 0, t1: 1, f0: -5e5, f1: 5e5, rows: 10, cols: 500, fftSize: '3000' }).fftSize, 2048);
+  assert.strictEqual(planView(d, { t0: 0, t1: 1, f0: -10, f1: 10, rows: 10, cols: 500 }, 100000).fftSize, 65536, 'auto, capped at a non-power-of-two setting');
+  assert.strictEqual(planView(d, { t0: 0, t1: 1, f0: -5e5, f1: 5e5, rows: 10, cols: 500, fftSize: 16 }).fftSize, 64, 'at least 64');
+  const p = planView(d, { t0: -5, t1: 99, f0: -9e9, f1: 9e9, rows: 1e6, cols: 3 });
+  assert.deepStrictEqual([p.t0, p.t1, p.rows], [0, 1, 4096]);
+  assert.ok(p.outCols >= 1 && p.outCols <= 16);
+});
+
+test('planView: auto detail is full for short views, sparse past the read budget', () => {
+  const short = planView({ sampleRate: 1e6, sampleCount: 1e7 }, { t0: 0, t1: 10, f0: -5e5, f1: 5e5, rows: 100, cols: 512 });
+  assert.strictEqual(short.detail, 'full');
+  const long = planView({ sampleRate: 1e7, sampleCount: 6e8 }, { t0: 0, t1: 60, f0: -5e6, f1: 5e6, rows: 100, cols: 512 });
+  assert.strictEqual(long.detail, 'sparse');
+  assert.ok(long.frames <= 32 && long.framesInRow > long.frames);
+  assert.strictEqual(planView({ sampleRate: 1e7, sampleCount: 6e8 }, { t0: 0, t1: 60, f0: -5e6, f1: 5e6, rows: 100, cols: 512, detail: 'full' }).detail, 'full');
+});
+
+test('every window has unit peak, is symmetric, and FFT sizes that are not powers of two are refused', () => {
+  const { WINDOWS } = require('../src/dsp/fft');
+  for (const name of WINDOWS) {
+    const { w } = windowFor(name, 256);
+    let max = 0;
+    for (let i = 1; i < 256; i++) { assert.ok(Math.abs(w[i] - w[256 - i]) < 1e-12, `${name} periodic symmetry`); max = Math.max(max, w[i]); }
+    assert.ok(Math.abs(max - 1) < 0.01, `${name} peak ${max}`);
+  }
+  assert.strictEqual(windowFor('hann', 64), windowFor('hann', 64), 'cached');
+  assert.throws(() => windowFor('kaiser', 64), /unknown window/);
+  assert.throws(() => fft(new Float64Array(12), new Float64Array(12)), /not a power of two/);
+});
+
+test('SampleReader shares a lock between readers without deadlocking', () => {
+  const d = makeRecording(1e6, 1 << 12, [{ f: 1e3, amp: 1 }]);
+  const lock = { array: new Int32Array(new SharedArrayBuffer(4)), index: 0 };
+  const a = new SampleReader(workerView(d), lock), b = new SampleReader(workerView(d), lock);
+  const x = a.read(100, 50), y = b.read(100, 50);
+  assert.deepStrictEqual([...x], [...y]);
+  assert.strictEqual(Atomics.load(lock.array, 0), 0, 'released after each read');
+  a.close(); a.close(); b.close(); // closing twice is harmless
+});

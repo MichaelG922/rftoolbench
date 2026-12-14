@@ -37,13 +37,27 @@ function offsetDatetime(datetime, seconds) {
 /** The extraction's plan: sample window, decimation, rates. Throws if the box holds no samples. */
 function plan(desc, candidate, options) {
   const fs_ = desc.sampleRate;
+  if (!(fs_ > 0)) throw new Error('the recording\'s sample rate is unknown: set it with Metadata… first');
+  for (const k of ['frequency_hz', 'bandwidth_hz', 'start_time_s', 'end_time_s']) {
+    if (!Number.isFinite(candidate[k])) throw new Error(`the selection's ${k} is not a number`);
+  }
+  if (!(candidate.bandwidth_hz > 0)) throw new Error('the selection has no bandwidth: drag a box that spans some frequency');
+  const freqOffset = candidate.frequency_hz - (desc.centerFreq || 0);
+  if (Math.abs(freqOffset) - candidate.bandwidth_hz / 2 >= fs_ / 2) {
+    throw new Error('the selection lies outside the recording\'s band (check the centre frequency)');
+  }
+  if (options.output_rate !== null && options.output_rate !== undefined && !(options.output_rate > 0)) {
+    throw new Error(`invalid output rate ${options.output_rate}`);
+  }
   const guard = Math.max(0, options.guard_s || 0);
   const tStart = Math.max(0, candidate.start_time_s - guard);
   const start = Math.round(tStart * fs_);
   const end = Math.min(desc.sampleCount, Math.round((candidate.end_time_s + guard) * fs_));
   if (end <= start) throw new Error('the selection holds no samples');
   const count = end - start;
-  const target = Math.max(candidate.bandwidth_hz * (options.bandwidth_margin || 2), options.output_rate || 0);
+  // a margin under 1 would set the output rate below the bandwidth and alias the signal onto itself
+  const margin = Math.max(1, options.bandwidth_margin || 2);
+  const target = Math.max(candidate.bandwidth_hz * margin, options.output_rate || 0);
   const q = decimationFactor(fs_, target);
   const rate = fs_ / q;
   const nDec = Math.ceil(count / q);
@@ -52,7 +66,7 @@ function plan(desc, candidate, options) {
     const { up, down } = resampleRatio(rate, options.output_rate);
     resample = { up, down, nOut: Math.ceil((nDec * up) / down), rate: (rate * up) / down };
   }
-  return { guard, tStart, start, count, q, rate, nDec, resample, outRate: resample ? resample.rate : rate, freqOffset: candidate.frequency_hz - (desc.centerFreq || 0) };
+  return { guard, tStart, start, count, q, rate, nDec, resample, outRate: resample ? resample.rate : rate, freqOffset };
 }
 
 /** Runs workers over `[0, total)` split into `parts` ranges. -> Promise; onDone(outputs finished so far). */
@@ -61,10 +75,12 @@ function runWorkers(jobFor, total, parts, onDone, signal) {
   const done = new Array(parts).fill(0);
   return new Promise((resolve, reject) => {
     let left = parts, settled = false;
-    const fail = (e) => { if (settled) return; settled = true; for (const w of workers) w.terminate(); reject(e); };
+    const onAbort = () => fail(new Error('cancelled'));
+    const settle = () => { settled = true; if (signal) signal.removeEventListener('abort', onAbort); };
+    const fail = (e) => { if (settled) return; settle(); for (const w of workers) w.terminate(); reject(e); };
     if (signal) {
       if (signal.aborted) { fail(new Error('cancelled')); return; }
-      signal.addEventListener('abort', () => fail(new Error('cancelled')), { once: true });
+      signal.addEventListener('abort', onAbort, { once: true });
     }
     for (let i = 0; i < parts; i++) {
       const from = Math.floor((total * i) / parts), to = Math.floor((total * (i + 1)) / parts);
@@ -73,7 +89,7 @@ function runWorkers(jobFor, total, parts, onDone, signal) {
       w.on('message', (m) => {
         if (m.progress !== undefined) { done[i] = m.progress; onDone(done.reduce((a, b) => a + b, 0)); }
         if (m.error) fail(new Error(m.error));
-        if (m.done && --left === 0 && !settled) { settled = true; resolve(); }
+        if (m.done && --left === 0 && !settled) { settle(); resolve(); }
       });
       w.on('error', fail);
       w.on('exit', (code) => { if (code !== 0) fail(new Error(`extraction worker exited with ${code}`)); });
@@ -95,6 +111,8 @@ async function runExtraction({ desc, candidate, options = {}, outputBase, onProg
   outputBase = path.resolve(outputBase);
   fs.mkdirSync(path.dirname(outputBase), { recursive: true });
   const dataPath = outputBase + '.sigmf-data', metaPath = outputBase + '.sigmf-meta';
+  const isSource = (f) => [desc.dataPath, desc.metaPath].filter(Boolean).some((s) => path.resolve(s) === f);
+  if (isSource(dataPath) || isSource(metaPath)) throw new Error('the output would overwrite the recording being read: choose another name');
   const tmpPath = p.resample ? `${outputBase}.decimated.tmp` : null;
   const threads = Math.max(1, Math.min(8, options.threads || (os.cpus().length || 2) - 1));
   const parts = Math.max(1, Math.min(threads, Math.floor(p.nDec / MIN_OUTPUTS_PER_WORKER)));

@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Keyboard and mouse shortcut overlay: press **?** or the *?* toolbar button. A first-run tip points to it.
+- A clear error page, with likely fixes, *Try again* and *Reopen with…*, when a recording cannot be read (before: a bare
+  VS Code error).
+- *Edit Recording Metadata* as a gear button in the editor title bar; the command is offered only when an IQ viewer is active.
+- Sidecars accept SI strings (`"2.4M"`, `"433.92 MHz"`) for the sample rate and centre frequency.
+- A note when a raw file's size is not a whole number of samples (often a wrong datatype).
+- Settings carry ranges and descriptions (FFT sizes are powers of two, margin ≥ 1, guard ≥ 0, workers 0–16).
+- About 70 more unit tests (110 in all): datatypes, format edge cases, the channelizer against reference implementations,
+  extraction refusals, the worker pool, the viewer session protocol, and package / page consistency.
+
+### Fixed
+- A worker thread that died mid-job left its view, measurement or spectrum waiting for ever; the job now fails with a
+  message and a new worker takes its place. Closing the pool settles running jobs as well as queued ones.
+- Extraction of a zero-width box crashed with a RangeError; it is now refused with a message, as are boxes outside the
+  recording's band, invalid output rates, and an output path that would overwrite the recording being read.
+- A bandwidth margin below 1 (which aliases the signal) is raised to 1.
+- Each extraction removed its abort listener only on cancel; with *Extract all…* they piled up on the shared signal.
+- A `rftoolbench.maxFftSize` or FFT size that is not a power of two made the FFT throw; both are rounded down.
+- A sidecar holding `null`, an array or a string crashed opening the recording; an invalid `datatype` in it made the file
+  unopenable. Both are now ignored with a note.
+- A SigMF recording with a missing, unparsable or datatype-less `.sigmf-meta`, and an empty recording, gave raw Node errors;
+  the messages now name the file and the problem.
+- Candidates with a negative bandwidth were drawn inside out; they are skipped and counted. Invalid JSON names the file.
+- *Find new energy* with a malformed mask, or one outside the recording's band, now says so.
+- *Show Candidates on Their Recording* on a recording that cannot be read shows an error instead of failing silently.
+
 ## 1.0.0
 
 First standalone release.

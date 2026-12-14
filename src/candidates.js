@@ -25,7 +25,7 @@ function entriesOf(doc) {
 
 function normalise(e, i) {
   const f = num(e.frequency_hz), bw = num(e.bandwidth_hz), t0 = num(e.start_time_s), t1 = num(e.end_time_s);
-  if (f === null || bw === null || t0 === null || t1 === null) return null;
+  if (f === null || bw === null || t0 === null || t1 === null || bw < 0) return null;
   const c = { id: String(e.id ?? `#${i + 1}`), f0: f - bw / 2, f1: f + bw / 2, t0: Math.min(t0, t1), t1: Math.max(t0, t1) };
   if (e.label !== undefined && e.label !== null && e.label !== '') c.label = String(e.label);
   if (num(e.records) !== null) c.records = e.records;
@@ -33,11 +33,15 @@ function normalise(e, i) {
 }
 
 /** Parse a candidates file. -> {path, candidates: [{id, f0, f1 (absolute Hz), t0, t1 (s), label?, records?}], total, skipped
- *  (entries without the four fields), truncated, recording (path of the source recording, if the file names it; relative paths
+ *  (entries without the four fields, or with a negative bandwidth), truncated, recording (path of the source recording, if the file names it; relative paths
  *  are taken from the file's folder), capture ({sample_rate_hz, center_frequency_hz} if given)}. Throws if the file holds no
  *  candidate list. */
 function load(file) {
-  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
+    if (e instanceof SyntaxError) throw new Error(`${path.basename(file)} is not valid JSON (${e.message})`);
+    throw e;
+  }
   const entries = entriesOf(doc);
   if (!entries) throw new Error(`${path.basename(file)}: no candidate list (expected {"candidates": [...]} or an array; see the README's Candidates file format)`);
   const candidates = [];

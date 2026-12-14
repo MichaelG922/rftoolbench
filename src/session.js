@@ -7,7 +7,7 @@ const path = require('path');
 const formats = require('./iq/formats');
 const { planView } = require('./dsp/spectrogram');
 const { WINDOWS } = require('./dsp/fft');
-const { findEvents } = require('./dsp/mask');
+const { findEvents, validateMask } = require('./dsp/mask');
 const candidates = require('./candidates');
 
 const SCAN_MAX_ROWS = 4000;
@@ -115,9 +115,11 @@ class ViewerSession {
   async maskScan(msg) {
     const desc = this.getDesc();
     if (desc.missing.length) return;
+    validateMask(msg.mask);
     const fs = desc.sampleRate, fc = desc.centerFreq || 0, mask = msg.mask;
     const n = Math.min(this.options.maxFft(), Math.max(64, 2 ** Math.round(Math.log2(fs / mask.binHz))));
     const f0 = Math.max(-fs / 2, mask.points[0].f - fc), f1 = Math.min(fs / 2, mask.points[mask.points.length - 1].f - fc);
+    if (!(f1 > f0)) throw new Error('the mask does not overlap the recording\'s band');
     const rows = Math.max(1, Math.min(SCAN_MAX_ROWS, Math.floor(desc.sampleCount / n)));
     const plan = planView(desc, { t0: 0, t1: desc.sampleCount / fs, f0, f1, rows, cols: SCAN_COLS, fftSize: n, window: msg.window, detail: msg.detail || 'full' }, this.options.maxFft());
     const peak = new Float32Array(plan.rows * plan.outCols);
@@ -162,6 +164,27 @@ function info(d, fileName) {
   };
 }
 
+/** The help overlay's contents: [group, [[keys, what they do]]] (HTML). Kept next to the page so it stays in step with it. */
+const SHORTCUTS = [
+  ['Waterfall', [
+    ['Wheel', 'zoom time around the cursor'], ['Ctrl/⌘ + wheel', 'zoom frequency'], ['Shift + wheel', 'pan frequency'],
+    ['Right-, middle- or Alt-drag', 'pan'], ['Drag', 'select a time × frequency box'], ['Click', 'move the playhead'],
+    ['Double-click', 'reset the view'], ['<kbd>+</kbd> / <kbd>-</kbd>', 'zoom time in / out'], ['<kbd>0</kbd>', 'whole recording'],
+  ]],
+  ['Playback', [
+    ['<kbd>Space</kbd>', 'play / pause'], ['<kbd>Home</kbd> / <kbd>End</kbd>', 'to start / end'],
+    ['<kbd>←</kbd> / <kbd>→</kbd>', 'step the playhead'], ['<kbd>F</kbd>', 'follow the playhead on / off'],
+  ]],
+  ['Selection', [
+    ['<kbd>X</kbd>', 'extract the box to SigMF'], ['<kbd>T</kbd>', 'Time / IQ view of the box'], ['<kbd>L</kbd>', 'label the box\'s band'],
+    ['<kbd>Esc</kbd>', 'clear the selection / close a panel'],
+  ]],
+  ['Markers and spectrum', [
+    ['Shift + click', 'add a marker (snaps to the peak)'], ['<kbd>M</kbd>', 'marker at the cursor'], ['<kbd>P</kbd>', 'marker on the strongest point'],
+    ['<kbd>Delete</kbd>', 'remove the last marker'], ['<kbd>R</kbd>', 'freeze the trace as a reference'], ['<kbd>?</kbd>', 'this help'],
+  ]],
+];
+
 /** The viewer page. `uri(file)` -> URL of a media/ file; `csp` the Content-Security-Policy; `nonce` for the scripts. */
 function viewerHtml(uri, csp, nonce) {
   return `<!DOCTYPE html>
@@ -190,6 +213,7 @@ function viewerHtml(uri, csp, nonce) {
       <label><input id="annot" type="checkbox" checked> Annotations</label>
       <button id="candload" title="Show a candidates JSON file (boxes from a detector or any tool; see the README) over the waterfall">Candidates…</button>
       <button id="meta" title="Set sample rate / centre frequency / datatype">Metadata…</button>
+      <button id="helpbtn" title="Keyboard and mouse shortcuts (?)" aria-label="Keyboard and mouse shortcuts">?</button>
     </div>
     <div id="spectools">
       <span class="grp">Traces</span>
@@ -264,6 +288,12 @@ function viewerHtml(uri, csp, nonce) {
       <div class="col const"><div class="lbl">Constellation (I/Q density, raw)</div><canvas id="tdconst"></canvas></div>
     </div>
   </section>
+  <section id="helppanel" hidden role="dialog" aria-label="Keyboard and mouse shortcuts">
+    <div class="head"><span>Keyboard and mouse shortcuts</span><button id="helpclose" title="Close (Esc or ?)">✕</button></div>
+    <div class="body">
+${SHORTCUTS.map(([group, rows]) => `      <table><caption>${group}</caption>${rows.map(([k, what]) => `<tr><th>${k}</th><td>${what}</td></tr>`).join('')}</table>`).join('\n')}
+    </div>
+  </section>
 </div>
 <script nonce="${nonce}" src="${uri('colormaps.js')}"></script>
 <script nonce="${nonce}" src="${uri('panels.js')}"></script>
@@ -271,4 +301,50 @@ function viewerHtml(uri, csp, nonce) {
 </body></html>`;
 }
 
-module.exports = { ViewerSession, viewerHtml };
+const escapeHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+/** Likely causes and fixes for an error from formats.describe, as short sentences. */
+function errorHints(message, fileName) {
+  const m = String(message), hints = [];
+  if (/sigmf-meta/i.test(m) || /\.sigmf-(meta|data)$/i.test(fileName)) hints.push('A SigMF recording is a pair: <name>.sigmf-meta (JSON) next to <name>.sigmf-data. Check that both are present and the .sigmf-meta is valid.');
+  if (/CRC/.test(m)) hints.push('This .sdriq header failed its checksum. It may come from another program; renaming it to .cs16 and setting the sample rate may still let you view it.');
+  if (/WAV|RIFF/.test(m)) hints.push('Only 2-channel (I = left, Q = right) IQ WAV files can be shown.');
+  if (/no complete|no samples/.test(m)) hints.push('The file is empty or shorter than one sample. If it is still being recorded, try again once it has data.');
+  if (/not found/.test(m)) hints.push('The data file has moved or been deleted.');
+  if (/datatype/.test(m)) hints.push('Supported datatypes are SigMF names such as cf32_le, ci16_le, ci8 and cu8.');
+  hints.push('Try again after fixing the file, or reopen it with another editor.');
+  return hints;
+}
+
+/** The page shown instead of the viewer when a recording cannot be opened: what went wrong, likely fixes, and buttons that post
+ *  {type: 'retry' | 'reopenWith' | 'openMeta'} back to the host. */
+function errorHtml(fileName, message, csp, nonce, { metaPath = null } = {}) {
+  const hints = errorHints(message, fileName).map((h) => `<li>${escapeHtml(h)}</li>`).join('');
+  return `<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="${csp}">
+<title>IQ Viewer</title>
+<style nonce="${nonce}">
+  body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); padding: 24px 32px; max-width: 760px; }
+  h2 { font-weight: 600; margin: 0 0 8px; }
+  .msg { padding: 8px 12px; border-left: 3px solid var(--vscode-inputValidation-errorBorder, #be1100); background: var(--vscode-inputValidation-errorBackground, rgba(190, 17, 0, 0.15)); font-family: var(--vscode-editor-font-family, monospace); white-space: pre-wrap; word-break: break-word; }
+  li { margin: 4px 0; color: var(--vscode-descriptionForeground); }
+  button { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, #fff); border: none; padding: 4px 12px; margin-right: 6px; cursor: pointer; font: inherit; }
+  button.secondary { background: var(--vscode-button-secondaryBackground, #3a3d41); color: var(--vscode-button-secondaryForeground, #fff); }
+</style>
+</head><body>
+<h2>RF Toolbench cannot open ${escapeHtml(fileName)}</h2>
+<div class="msg" id="message">${escapeHtml(message)}</div>
+<ul id="hints">${hints}</ul>
+<p><button id="retry">Try again</button>${metaPath ? '<button id="openMeta" class="secondary">Open the .sigmf-meta</button>' : ''}<button id="reopenWith" class="secondary">Reopen with…</button></p>
+<script nonce="${nonce}">
+  const vscode = acquireVsCodeApi();
+  for (const id of ['retry', 'openMeta', 'reopenWith']) {
+    const b = document.getElementById(id);
+    if (b) b.addEventListener('click', () => vscode.postMessage({ type: id }));
+  }
+</script>
+</body></html>`;
+}
+
+module.exports = { ViewerSession, viewerHtml, errorHtml, errorHints, SHORTCUTS };

@@ -70,3 +70,24 @@ test('maskScan over a recording finds bursts above a learned-style mask and noth
   assert.ok(r.plan.detail === 'full' && r.events.every((e) => e.t1 <= dur));
   s.dispose();
 });
+
+test('validateMask names the problem', () => {
+  const { validateMask } = require('../src/dsp/mask');
+  const pts = [{ f: 1, db: -60 }, { f: 2, db: -50 }];
+  assert.doesNotThrow(() => validateMask({ binHz: 10, points: pts }));
+  assert.throws(() => validateMask(null), /no mask/);
+  assert.throws(() => validateMask({ binHz: 0, points: pts }), /bin width/);
+  assert.throws(() => validateMask({ binHz: 10, points: [pts[0]] }), /two points/);
+  assert.throws(() => validateMask({ binHz: 10, points: [pts[1], pts[0]] }), /frequency order/);
+  assert.throws(() => validateMask({ binHz: 10, points: [pts[0], { f: 3, db: NaN }] }), /point 2 is not a number/);
+});
+
+test('findEvents: minCells drops single-cell specks; nothing above the mask gives no events', () => {
+  const plan = { rows: 4, outCols: 4, binHz: 10, colHz: 10, freqLo: -20, t0: 0, t1: 4 };
+  const mask = { points: [{ f: -20, db: -70 }, { f: 20, db: -70 }], binHz: 10 };
+  const data = new Float32Array(16).fill(-100);
+  assert.deepStrictEqual(findEvents(data, plan, 0, mask).events, []);
+  data[5] = -10;
+  assert.strictEqual(findEvents(data, plan, 0, mask).events.length, 0, 'one cell is below minCells = 2');
+  assert.strictEqual(findEvents(data, plan, 0, mask, { minCells: 1 }).events.length, 1);
+});
