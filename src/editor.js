@@ -297,7 +297,7 @@ class IqEditorProvider {
         token.onCancellationRequested(() => abort.abort());
         return extract.runExtraction({ desc, candidate, options: options(null), outputBase, signal: abort.signal });
       });
-      command = tools.expand(tool.command, tools.variables(done, candidate, desc));
+      command = tools.expand(tool.command, tools.variables(done, candidate, desc), tools.shellKind(vscode.env.shell));
     } catch (e) {
       fs.rmSync(dir, { recursive: true, force: true });
       if (e.message !== 'cancelled') vscode.window.showErrorMessage(`RF Toolbench: ${tool.name}: ${e.message}`);

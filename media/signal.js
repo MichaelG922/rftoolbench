@@ -127,13 +127,13 @@
     }
     let peak = null;
     if (best >= 0 && !flat) {
-      const sorted = Float32Array.from(db.subarray(skip)).sort(), median = sorted[sorted.length >> 1];
+      const median = localMedian(db, best, Math.max(32, count >> 6), 2, (k) => Number.isFinite(db[k]), skip);
       let delta = 0;
       if (best > 0 && best < count - 1) {
         const a = db[best - 1], b = db[best], c = db[best + 1], den = a - 2 * b + c;
         if (den < 0) delta = Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den));
       }
-      peak = { freq: freqs[best] + delta * binHz, db: db[best], prominence: db[best] - median };
+      peak = Number.isFinite(median) ? { freq: freqs[best] + delta * binHz, db: db[best], prominence: db[best] - median } : null;
     }
     return { kind, freqs, db, binHz, peak, label: KINDS[kind] };
   }
@@ -141,14 +141,32 @@
   /** The symbol rate as the most prominent line of the env and fsk spectra. -> {rate, kind, prominence} or null when neither line
    *  stands at least `minProminence` dB over its spectrum's median (no periodic symbol structure found). */
   function estimateSymbolRate(iq, { minProminence = 10, maxFft = 65536 } = {}) {
-    let best = null;
+    const n = iq.i.length, found = [];
+    if (n < 256) return null; // too short for a spectrum line to mean anything
     for (const kind of ['env', 'fsk']) {
       const s = lineSpectrum(iq, kind, { maxFft });
-      if (s.peak && s.peak.prominence >= minProminence && (!best || s.peak.prominence > best.prominence)) {
-        best = { rate: s.peak.freq, kind, prominence: s.peak.prominence };
-      }
+      // at least 8 symbols in the window: fewer make a "line" out of the window's own length
+      if (s.peak && s.peak.prominence >= minProminence && (n * s.peak.freq) / iq.rate >= 8) found.push({ rate: s.peak.freq, kind, prominence: s.peak.prominence });
     }
-    return best;
+    if (!found.length) return null;
+    found.sort((a, b) => b.prominence - a.prominence);
+    // both lines found, one a whole multiple of the other: the lower is the symbol rate, the higher its harmonic (an FSK
+    // burst's envelope, band-limited, can ripple at 4x its baud more prominently than its transitions show the baud itself)
+    if (found.length === 2) {
+      const [hi, lo] = found[0].rate > found[1].rate ? found : [found[1], found[0]], k = Math.round(hi.rate / lo.rate);
+      if (k >= 2 && Math.abs(hi.rate / lo.rate - k) < 0.01 * k) return lo;
+    }
+    return found[0];
+  }
+
+  /** The median of a[k] for k within `half` of `at` (not counting `at` +- `gap`), over entries ok(k) accepts: the floor a peak is
+   *  measured against. A median over the whole spectrum would sink with empty, out-of-band bins and make any bump look prominent. */
+  function localMedian(a, at, half, gap = 2, ok = (k) => Number.isFinite(a[k]), from = 0) {
+    const v = [];
+    for (let k = Math.max(from, at - half); k <= Math.min(a.length - 1, at + half); k++) if (Math.abs(k - at) > gap && ok(k)) v.push(a[k]);
+    if (!v.length) return NaN;
+    v.sort((x, y) => x - y);
+    return v[v.length >> 1];
   }
 
   /** Symbol timing: the time (s from series[0], within the first symbol) at which `series` sampled once per symbol carries the
@@ -157,7 +175,7 @@
    *  largest on the symbols' flat tops. Tested at `phases` points across the symbol. */
   function symbolPhase(series, rate, symRate, { centred = false, phases = 32 } = {}) {
     const n = series.length, sps = rate / symRate;
-    if (!(symRate > 0) || n < 2 * sps) return 0;
+    if (!(symRate > 0) || !(sps >= 2) || n < 2 * sps) return 0; // under 2 samples a symbol there is no timing to find
     let mean = 0;
     if (centred) { for (let k = 0; k < n; k++) mean += series[k]; mean /= n; }
     let best = 0, bestE = -1;
@@ -197,7 +215,10 @@
     for (let k = 0; k + 1 < n; k++) {
       const p0 = pos(k), p1 = pos(k + 1);
       if (p1 < p0) { traces++; continue; } // wraps: start a new trace
-      const x0 = (p0 / 2) * (width - 1), x1 = (p1 / 2) * (width - 1), y0 = yOf(series[k]), y1 = yOf(series[k + 1]);
+      // clamped just outside the image: an outlier far beyond [lo, hi] would otherwise be drawn towards, step by step, for ever
+      const cy = (v) => Math.max(-1, Math.min(height, yOf(v)));
+      const x0 = (p0 / 2) * (width - 1), x1 = (p1 / 2) * (width - 1), y0 = cy(series[k]), y1 = cy(series[k + 1]);
+      if (!Number.isFinite(y0) || !Number.isFinite(y1)) continue;
       const steps = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
       for (let s = 0; s < steps; s++) plot(Math.round(x0 + ((x1 - x0) * s) / steps), Math.round(y0 + ((y1 - y0) * s) / steps));
     }
@@ -271,11 +292,12 @@
    *  hard limit at ±1. `state` ({} at the start of a stream) carries the filters from one chunk to the next. -> new Float32Array. */
   function audioPost(state, x, rate) {
     const R = 1 - (TAU * 20) / rate, decay = Math.exp(-1 / (1.5 * rate));
-    let x1 = state.x1 ?? (x.length ? x[0] : 0), y1 = state.y1 ?? 0, env = state.env ?? 0;
+    let x1 = state.x1 ?? (x.length && Number.isFinite(x[0]) ? x[0] : 0), y1 = state.y1 ?? 0, env = state.env ?? 0;
     const out = new Float32Array(x.length);
     for (let k = 0; k < x.length; k++) {
-      const y = x[k] - x1 + R * y1;
-      x1 = x[k]; y1 = y;
+      const xk = Number.isFinite(x[k]) ? x[k] : x1; // a bad sample must not poison the filters for the rest of the stream
+      const y = xk - x1 + R * y1;
+      x1 = xk; y1 = y;
       env = Math.max(Math.abs(y), env * decay);
       out[k] = Math.max(-1, Math.min(1, env > 1e-9 ? (0.5 * y) / env : 0));
     }
@@ -290,8 +312,10 @@
   function estimatePeriod(series, dt) {
     const n = series.length;
     if (n < 16) return null;
-    let mean = 0;
-    for (let k = 0; k < n; k++) mean += series[k] / n;
+    let mean = 0, finite = 0;
+    for (let k = 0; k < n; k++) if (Number.isFinite(series[k])) { mean += series[k]; finite++; }
+    if (finite < 16) return null;
+    mean /= finite;
     const m = 1 << Math.ceil(Math.log2(2 * n)), re = new Float64Array(m), im = new Float64Array(m);
     for (let k = 0; k < n; k++) re[k] = Number.isFinite(series[k]) ? series[k] - mean : 0;
     fft(re, im);
@@ -371,7 +395,7 @@
       }
     }
     // each channel pair: the product's FFT over frames resolves α = (f1 - f2) rate / Np + q dα, for |q dα| <= rate / (2 Np)
-    const dAlpha = rate / (P * L), nA = Math.floor(rate / dAlpha) + 1, coh = new Float32Array(nA);
+    const dAlpha = rate / (P * L), nA = Math.floor(rate / dAlpha) + 1, coh = new Float32Array(nA), seen = new Uint8Array(nA);
     const wk = Float64Array.from({ length: P }, (_, k) => 0.54 - 0.46 * Math.cos((TAU * k) / (P - 1)));
     let wsum = 0;
     for (let k = 0; k < P; k++) wsum += wk[k];
@@ -393,6 +417,7 @@
           const alpha = Math.abs(a0 + q * dAlpha), idx = Math.round(alpha / dAlpha);
           if (idx >= nA) continue;
           const b = (q + P) % P, v = Math.hypot(zr[b], zi[b]) / wsum / norm;
+          seen[idx] = 1;
           if (v > coh[idx]) coh[idx] = v;
         }
       }
@@ -402,14 +427,17 @@
     // the peak: past the α = 0 lobe (one channel spacing), the lowest local maximum within 70 % of the strongest -- harmonics of
     // the symbol rate can be as strong as the rate itself -- if it stands clear of the median
     const from = Math.max(1, Math.ceil((minAlpha ?? rate / Np) / dAlpha));
-    const sorted = Float32Array.from(coh.subarray(from)).sort(), med = sorted[Math.floor(sorted.length / 2)] || 1e-9;
+    // a feature must stand 3.5x over the coherence around it (only α some channel pair reached: a narrow signal leaves the rest
+    // at 0) and over what noise alone gives across this many frames
+    const near = (k) => localMedian(coh, k, 256, 3, (j) => seen[j] === 1, from), noiseFloor = 6 / Math.sqrt(P);
+    const stands = (k) => { const m = near(k); return coh[k] > noiseFloor && Number.isFinite(m) && coh[k] > 3.5 * m; };
     let best = -1;
-    for (let k = from; k < nA; k++) if (best < 0 || coh[k] > coh[best]) best = k;
+    for (let k = from; k < nA; k++) if (seen[k] && (best < 0 || coh[k] > coh[best])) best = k;
     let pick = best;
     for (let k = from; k < best; k++) {
-      if (coh[k] >= 0.7 * coh[best] && coh[k] > 2.5 * med && coh[k] >= coh[k - 1] && (k + 1 >= nA || coh[k] >= coh[k + 1])) { pick = k; break; }
+      if (seen[k] && coh[k] >= 0.7 * coh[best] && coh[k] >= coh[k - 1] && (k + 1 >= nA || coh[k] >= coh[k + 1]) && stands(k)) { pick = k; break; }
     }
-    const peak = pick >= 0 && coh[pick] > 2.5 * med ? { alpha: alphas[pick], coh: coh[pick], prominence: coh[pick] / med } : null;
+    const peak = pick >= 0 && stands(pick) ? { alpha: alphas[pick], coh: coh[pick], prominence: coh[pick] / near(pick) } : null;
     return { alphas, coh, dAlpha, frames: P, peak };
   }
 

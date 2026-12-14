@@ -36,7 +36,11 @@ function audioPlan(desc, req) {
   if (!(bw > 0)) throw new Error('the box has no bandwidth');
   const start = Math.round(t0 * fs), count = Math.round(t1 * fs) - start;
   if (count <= 0) throw new Error('the box holds no samples');
-  const q = decimationFactor(fs, Math.max(bw * 1.25, MIN_CHANNEL_RATE));
+  // FM / AM work on the box centred at 0 Hz (content within ±bw / 2); SSB moves an edge to 0 Hz, so its audio reaches bw and the
+  // rate must clear 2 bw, or the upper audio folds back into the band
+  const ssb = req.mode === 'usb' || req.mode === 'lsb';
+  if (!Number.isFinite(req.t0) || !Number.isFinite(req.t1)) throw new Error('the box has no time span');
+  const q = decimationFactor(fs, Math.max(bw * (ssb ? 2.5 : 1.25), MIN_CHANNEL_RATE));
   const r1 = fs / q;
   const { up, down } = resampleRatio(r1, AUDIO_RATE);
   const nDec = Math.ceil(count / q);

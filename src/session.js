@@ -18,6 +18,7 @@ const ROW_FLUSH_MS = 30; // rows finished within this long go to the webview in 
 const AUDIO_CHUNK = 12000; // audio samples per message (0.25 s)
 const AUDIO_AHEAD_S = 1.5; // compute at most this far ahead of what the webview reports it has played
 const AUDIO_IN_FLIGHT = 3; // chunks computed at once (on different workers)
+const AUDIO_SILENT_MS = 5000; // end a stream when the webview has reported no playback position for this long
 
 class ViewerSession {
   /** @param pool  dsp/pool.Pool
@@ -71,7 +72,7 @@ class ViewerSession {
       else if (msg.type === 'maskScanCancel') this.pool.bump(this.scanChannel);
       else if (msg.type === 'persist') await this.persist(msg);
       else if (msg.type === 'audioStart') await this.audio(msg);
-      else if (msg.type === 'audioPos') { if (msg.reqId === this.audioId) this.audioPlayed = msg.t; }
+      else if (msg.type === 'audioPos') { if (msg.reqId === this.audioId) { this.audioPlayed = msg.t; this.audioHeard = Date.now(); } }
       else if (msg.type === 'audioStop') { if (!msg.reqId || msg.reqId === this.audioId) this.audioId = 0; }
       else if (msg.type === 'pickCandidates') {
         const file = this.options.pickCandidates && (await this.options.pickCandidates());
@@ -158,24 +159,39 @@ class ViewerSession {
     this.audioId = id;
     const from = Math.max(p.t0, Math.min(msg.from ?? p.t0, p.t0 + p.nAudio / p.rate));
     this.audioPlayed = from;
+    this.audioHeard = Date.now();
     this.post({ type: 'audioPlan', reqId: id, rate: p.rate, t0: p.t0, duration: p.nAudio / p.rate, channelRate: p.r1 });
     const view = formats.workerView(desc), live = () => this.audioId === id;
     const queue = [];
-    let m = Math.floor((from - p.t0) * p.rate);
-    while (live() && (m < p.nAudio || queue.length)) {
-      // keep up to AUDIO_IN_FLIGHT chunks computing, while they are within AUDIO_AHEAD_S of the playback position
-      while (m < p.nAudio && queue.length < AUDIO_IN_FLIGHT && p.t0 + m / p.rate - this.audioPlayed < AUDIO_AHEAD_S) {
-        const m0 = m, m1 = Math.min(p.nAudio, m + AUDIO_CHUNK);
-        queue.push({ t: p.t0 + m0 / p.rate, job: this.pool.analyse('audio', view, { ...req, m0, m1 }) });
-        m = m1;
+    let m = Math.floor((from - p.t0) * p.rate), error = null;
+    try {
+      while (live() && (m < p.nAudio || queue.length)) {
+        // keep up to AUDIO_IN_FLIGHT chunks computing, while they are within AUDIO_AHEAD_S of the playback position
+        while (m < p.nAudio && queue.length < AUDIO_IN_FLIGHT && p.t0 + m / p.rate - this.audioPlayed < AUDIO_AHEAD_S) {
+          const m0 = m, m1 = Math.min(p.nAudio, m + AUDIO_CHUNK);
+          // caught at once: a job that fails while an earlier one is awaited must not become an unhandled rejection
+          const job = this.pool.analyse('audio', view, { ...req, m0, m1 }).catch((e) => ({ failed: e }));
+          queue.push({ t: p.t0 + m0 / p.rate, job });
+          m = m1;
+        }
+        if (!queue.length) {
+          // the webview reports what it has played; silence from it (its panel hidden or gone) ends the stream
+          if (Date.now() - this.audioHeard > AUDIO_SILENT_MS) break;
+          await new Promise((r) => setTimeout(r, 40));
+          continue;
+        }
+        const { t, job } = queue.shift();
+        const samples = await job;
+        if (!live()) return;
+        if (samples && samples.failed) throw samples.failed;
+        if (!samples) break; // the pool was disposed
+        this.post({ type: 'audioChunk', reqId: id, t, rate: p.rate, samples });
       }
-      if (!queue.length) { await new Promise((r) => setTimeout(r, 40)); continue; }
-      const { t, job } = queue.shift();
-      const samples = await job;
-      if (!live()) return;
-      this.post({ type: 'audioChunk', reqId: id, t, rate: p.rate, samples });
+    } catch (e) {
+      error = e.message || String(e);
+    } finally {
+      if (live()) { this.audioId = 0; this.post({ type: 'audioEnd', reqId: id, error }); }
     }
-    if (live()) this.post({ type: 'audioEnd', reqId: id });
   }
 
   async analyse(msg) {

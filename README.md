@@ -112,7 +112,7 @@ number of samples opens with a note suggesting the datatype may be wrong.
     ]
     ```
     The box is extracted to a temporary SigMF (cf32_le at the decimated rate) and the command runs in a terminal there.
-    Placeholders, each quoted for the shell: `${meta}`, `${data}`, `${base}`, `${rate}`, `${frequency}`, `${bandwidth}`,
+    Placeholders, each quoted for your terminal's shell (POSIX, PowerShell or cmd), so write them bare, never inside quotes of your own: `${meta}`, `${data}`, `${base}`, `${rate}`, `${frequency}`, `${bandwidth}`,
     `${start}`, `${end}`, `${recording}`. The setting is user-only: a workspace's settings cannot add commands.
   - *Listen* (or **A**) demodulates the box as FM, AM, USB or LSB and plays it as audio, from the playhead if it is inside
     the box; the playhead follows what you hear. The box's width is the receiver bandwidth: for USB / LSB put the box's

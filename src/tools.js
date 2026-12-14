@@ -14,18 +14,34 @@ const PLACEHOLDERS = {
   recording: 'the original recording\'s data file',
 };
 
-/** Quotes `s` as one argument for a POSIX shell (single quotes) or Windows (cmd / PowerShell: double quotes). */
-function quote(s, windows = process.platform === 'win32') {
-  s = String(s);
-  if (windows) return `"${s.replace(/"/g, '""')}"`;
-  return /^[A-Za-z0-9_./:=+@%-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+/** The shell family of a shell path (vscode.env.shell): 'powershell', 'cmd' or 'posix'. An unknown shell on Windows is taken
+ *  as PowerShell, VS Code's default there. */
+function shellKind(shellPath = '', windows = process.platform === 'win32') {
+  const base = String(shellPath).split(/[\\/]/).pop().toLowerCase();
+  if (/^(pwsh|powershell)(\.exe)?$/.test(base)) return 'powershell';
+  if (base === 'cmd.exe' || base === 'cmd') return 'cmd';
+  return windows && !/^(bash|sh|zsh|fish)(\.exe)?$/.test(base) ? 'powershell' : 'posix';
 }
 
-/** The command with every ${name} filled from `vars` and quoted; an unknown name throws (a typo should not run as text). */
-function expand(command, vars, windows) {
+/** Quotes `s` as one literal argument for shell family `kind` (shellKind): POSIX and PowerShell single quotes, inside which
+ *  nothing expands; for cmd.exe double quotes, refusing what cmd would still expand or end the quotes with (" % ! line breaks). */
+function quote(s, kind = 'posix') {
+  s = String(s);
+  if (/^[A-Za-z0-9_./:=+@-]+$/.test(s)) return s;
+  if (kind === 'powershell') return `'${s.replace(/['‘’‚‛]/g, "''")}'`;
+  if (kind === 'cmd') {
+    if (/["%!\r\n]/.test(s)) throw new Error(`cannot pass ${JSON.stringify(s)} safely to cmd.exe: use PowerShell or rename the file`);
+    return `"${s}"`;
+  }
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The command with every ${name} filled from `vars` and quoted for shell family `kind`; an unknown name throws (a typo should
+ *  not run as text). */
+function expand(command, vars, kind = 'posix') {
   return command.replace(/\$\{(\w+)\}/g, (_, name) => {
-    if (!(name in vars)) throw new Error(`unknown placeholder \${${name}} (known: ${Object.keys(PLACEHOLDERS).map((k) => `\${${k}}`).join(' ')})`);
-    return quote(vars[name], windows);
+    if (!Object.prototype.hasOwnProperty.call(vars, name)) throw new Error(`unknown placeholder \${${name}} (known: ${Object.keys(PLACEHOLDERS).map((k) => `\${${k}}`).join(' ')})`);
+    return quote(vars[name], kind);
   });
 }
 
@@ -40,6 +56,10 @@ function validateTools(list) {
       return;
     }
     if (tools.some((u) => u.name === t.name.trim())) { problems.push(`"${t.name}" is listed twice; the first is used`); return; }
+    if (/['"]\$\{\w+\}|\$\{\w+\}['"]/.test(t.command)) { // quoting a placeholder again would undo its quoting
+      problems.push(`"${t.name}": leave placeholders unquoted (they are quoted for you)`);
+      return;
+    }
     tools.push({ name: t.name.trim(), command: t.command.trim() });
   });
   return { tools, problems };
@@ -72,4 +92,4 @@ function cleanTemp(tmp, now = Date.now()) {
   return removed;
 }
 
-module.exports = { quote, expand, validateTools, variables, cleanTemp, PLACEHOLDERS, TEMP_PREFIX };
+module.exports = { shellKind, quote, expand, validateTools, variables, cleanTemp, PLACEHOLDERS, TEMP_PREFIX };

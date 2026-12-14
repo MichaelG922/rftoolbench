@@ -207,3 +207,19 @@ test('persist: the pool\'s parts are summed into one histogram', async (t) => {
     assert.strictEqual(n, frames, `column ${c}`);
   }
 });
+
+test('audio: a failed job ends the stream with audioEnd {error}, without an unhandled rejection', async (t) => {
+  const { s, of } = setup(t);
+  let unhandled = null;
+  const onUnhandled = (e) => { unhandled = e; };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  let calls = 0;
+  s.pool.analyse = (type) => (type === 'audio' && ++calls === 1 ? Promise.reject(new Error('worker failed')) : new Promise((r) => setTimeout(() => r(new Float32Array(10)), 20)));
+  await s.handle({ type: 'audioStart', reqId: 5, t0: 0, t1: 0.12, f0: 9e4, f1: 1.1e5, mode: 'am' });
+  await new Promise((r) => setTimeout(r, 100));
+  const end = of('audioEnd').pop();
+  assert.ok(end && end.reqId === 5 && /worker failed/.test(end.error), JSON.stringify(end));
+  assert.strictEqual(s.audioId, 0);
+  assert.strictEqual(unhandled, null);
+});

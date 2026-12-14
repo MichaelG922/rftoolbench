@@ -232,11 +232,11 @@
               },
               "command": {
                 "type": "string",
-                "description": "Shell command; placeholders are quoted for you."
+                "description": "Shell command. Placeholders are quoted for you: write them bare, not inside quotes."
               }
             }
           },
-          "markdownDescription": "External tools for **Run tool…** in the selection panel. The box is extracted to a temporary SigMF (cf32_le at the decimated rate) and the command runs in a terminal. Placeholders: `${meta}`, `${data}`, `${base}`, `${rate}`, `${frequency}`, `${bandwidth}`, `${start}`, `${end}`, `${recording}`. Example: `{\"name\": \"inspectrum\", \"command\": \"inspectrum -r ${rate} ${data}\"}`. User settings only, so a workspace cannot add commands."
+          "markdownDescription": "External tools for **Run tool…** in the selection panel. The box is extracted to a temporary SigMF (cf32_le at the decimated rate) and the command runs in a terminal. Placeholders (quoted for your shell: write them bare, not inside quotes): `${meta}`, `${data}`, `${base}`, `${rate}`, `${frequency}`, `${bandwidth}`, `${start}`, `${end}`, `${recording}`. Example: `{\"name\": \"inspectrum\", \"command\": \"inspectrum -r ${rate} ${data}\"}`. User settings only, so a workspace cannot add commands."
         }
       }
     }

@@ -97,3 +97,14 @@ test('audio made in chunks joins seamlessly', () => {
   const p = audioPlan({ sampleRate: FS, sampleCount: N }, { t0: 0, t1: 0.01, f0: 0, f1: 20e3, mode: 'am' });
   assert.strictEqual(audioChunk(reader(iq), p, p.nAudio, p.nAudio + 10).length, 0, 'past the end: nothing');
 });
+
+test('wide USB box: audio above 24 kHz does not fold back into the band', () => {
+  const lo = 100e3, tone = lo + 35e3; // 35 kHz above the lower edge of a 40 kHz box
+  const iq = synth((t) => [0.5 * Math.cos(2 * Math.PI * tone * t), 0.5 * Math.sin(2 * Math.PI * tone * t)]);
+  const p = audioPlan({ sampleRate: FS, sampleCount: N }, { t0: 0, t1: N / FS, f0: lo, f1: lo + 40e3, mode: 'usb' });
+  assert.ok(p.r1 >= 80e3, `channel rate ${p.r1}`);
+  const a = whole(iq, p);
+  let rms = 0;
+  for (let k = 2000; k < a.length - 2000; k++) rms += a[k] * a[k] / (a.length - 4000);
+  assert.ok(Math.sqrt(rms) < 0.01, `alias at ${Math.sqrt(rms)}`);
+});

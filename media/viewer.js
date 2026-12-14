@@ -717,7 +717,7 @@
   }
 
   function setPlaying(on) {
-    if (on && typeof stopListening === 'function') stopListening();
+    if (on) stopListening();
     play.playing = on;
     if (on) {
       if (play.t >= info.duration) setTime(0);
@@ -747,8 +747,11 @@
   }
 
   // ---------- selection ----------
+  const audio = { reqId: 0, ctx: null, active: false, ended: false, nextAt: 0, chunks: [], sources: [], post: {}, lastPos: 0 };
+  let listenedBox = null; // the box being listened to: a cleared or different box stops it (its Stop button goes with the panel)
   function showSelection() {
     const panel = $('selpanel');
+    if (audio.active && (!sel || !listenedBox || ['t0', 't1', 'f0', 'f1'].some((k) => sel[k] !== listenedBox[k]))) stopListening();
     if (!sel) { panel.hidden = true; dirty.overlay = dirty.spec = true; return; }
     const centre = absFreq((sel.f0 + sel.f1) / 2), bw = sel.f1 - sel.f0;
     const rows = [
@@ -1026,7 +1029,8 @@
     const e = SignalMath.estimateSymbolRate(td.data.iq);
     if (!e) {
       $('tdbaudnote').textContent = 'no symbol-rate line found';
-      if (!auto) { td.baud = 0; $('tdbaud').value = ''; }
+      // a rate the user typed stays; one estimated for an earlier box does not describe this one
+      if (!auto || td.baudAuto) { td.baud = 0; td.baudAuto = false; $('tdbaud').value = ''; td.constDrawn = false; dirty.td = true; }
       return;
     }
     td.baud = e.rate; td.baudAuto = true;
@@ -1074,7 +1078,10 @@
       const typed = parseFloat($('tdperiod').value) / 1e3;
       const est = typed > 0 ? null : SignalMath.estimatePeriod(series, dt);
       const period = typed > 0 ? typed : est && est.period;
-      if (!period) {
+      if (typed > 0 && typed < 2 * dt) {
+        Panels.drawConstellation($('tdconst'), { i: new Float32Array(0), q: new Float32Array(0) }, lut);
+        note = `A period under two samples (${(2 * dt * 1e3).toPrecision(3)} ms here) cannot be folded.`;
+      } else if (!period) {
         Panels.drawConstellation($('tdconst'), { i: new Float32Array(0), q: new Float32Array(0) }, lut);
         note = `Nothing repeats clearly in the ${src === 'power' ? 'box power' : 'amplitude'}: type a period.`;
       } else {
@@ -1157,9 +1164,11 @@
   $('tdgrid').addEventListener('change', () => { dirty.td = true; });
   $('tdestimate').addEventListener('click', () => estimateBaud(false));
   $('tdbaud').addEventListener('change', () => {
-    const v = +$('tdbaud').value;
-    td.baud = v > 0 ? v : 0; td.baudAuto = false;
-    $('tdbaudnote').textContent = '';
+    const v = +$('tdbaud').value, nyq = td.data ? td.data.iq.rate / 2 : Infinity;
+    td.baud = v > 0 ? Math.min(v, nyq) : 0; td.baudAuto = false;
+    if (v > nyq) $('tdbaud').value = String(nyq);
+    $('tdbaudnote').textContent = v > nyq ? `at most ${nyq} Bd: half the I/Q rate` : '';
+    td.constDrawn = false; dirty.td = true;
     alignSymbols($('tdview').value === 'freq' ? 'freq' : 'amp');
   });
   $('tdclose').addEventListener('click', closeTimeDomain);
@@ -1535,6 +1544,7 @@
     if (e.key === 'Escape' && !$('helppanel').hidden) { showHelp(false); return; }
     if (!info || info.missing.length) return;
     if (typing && e.key !== 'Escape') return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl+A, Ctrl+E ... belong to VS Code and the browser, not to the viewer
     const span = view.t1 - view.t0;
     switch (e.key) {
       case ' ': e.preventDefault(); setPlaying(!play.playing); break;
@@ -1657,7 +1667,6 @@
   // ---------- audio monitor ----------
   // The host streams demodulated audio chunks (session.audio); each is scheduled back to back on a Web Audio clock. `chunks` maps
   // audio-clock time to recording time, so the playhead follows what is heard.
-  const audio = { reqId: 0, ctx: null, active: false, ended: false, nextAt: 0, chunks: [], sources: [], post: {}, lastPos: 0 };
   function startListening() {
     if (!sel) return;
     stopListening();
@@ -1665,6 +1674,7 @@
     audio.ctx.resume();
     setPlaying(false);
     const from = play.t >= sel.t0 && play.t < sel.t1 ? play.t : sel.t0;
+    listenedBox = { ...sel };
     Object.assign(audio, { reqId: audio.reqId + 1, active: true, ended: false, nextAt: 0, chunks: [], sources: [], post: {}, lastPos: 0 });
     $('sellisten').textContent = 'Stop';
     $('listennote').textContent = 'starting…';
@@ -1681,7 +1691,13 @@
   function onAudio(msg) {
     if (msg.reqId !== audio.reqId || !audio.active) return;
     if (msg.type === 'audioPlan') { $('listennote').textContent = `${$('listenmode').value.toUpperCase()} · channel ${fmtRate(msg.channelRate)}`; return; }
-    if (msg.type === 'audioEnd') { audio.ended = true; return; }
+    if (msg.type === 'audioEnd') {
+      audio.ended = true;
+      if (msg.error) { stopListening(); $('listennote').textContent = `audio failed: ${msg.error}`; }
+      else if (!audio.chunks.length) stopListening();
+      return;
+    }
+    if (!msg.samples) return;
     const ctx = audio.ctx, x = SignalMath.audioPost(audio.post, toArray(msg.samples, Float32Array), msg.rate);
     if (!x.length) return;
     const buf = ctx.createBuffer(1, x.length, msg.rate);

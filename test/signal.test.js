@@ -243,3 +243,35 @@ test('cyclicProfile: QPSK in noise shows its symbol rate; noise shows nothing', 
   const b = S.cyclicProfile(blIq);
   assert.ok(b.peak && Math.abs(b.peak.alpha - 4800) <= 2 * b.dAlpha, `band-limited: ${JSON.stringify(b.peak)}`);
 });
+
+test('regressions: no hangs on absurd symbol rates or eye outliers; no false lines on band-limited noise; NaN-safe', () => {
+  const n = 1 << 15, x = new Float32Array(n);
+  let t = Date.now();
+  assert.strictEqual(S.symbolPhase(x, RATE, 1e9), 0, 'symbol rate far above the sample rate');
+  x[100] = 1e6; // one huge outlier in a flat series
+  S.eye(x, RATE, 4800, 0);
+  assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+  // noise filtered to 30 % of the band, as the I/Q window always is (wider than the box)
+  const nz = noise(1 << 16, 13), re = new Float64Array(nz.i), im = new Float64Array(nz.q), N = re.length;
+  S.fft(re, im);
+  for (let k = 0; k < N; k++) { const f = k < N / 2 ? k : N - k; if (f > 0.15 * N) { re[k] = 0; im[k] = 0; } }
+  for (let k = 0; k < N; k++) im[k] = -im[k];
+  S.fft(re, im);
+  const bl = { i: Float32Array.from(re, (v) => v / N), q: Float32Array.from(im, (v) => -v / N), rate: RATE, t0: 0 };
+  assert.strictEqual(S.estimateSymbolRate(bl), null, 'no symbol rate in band-limited noise');
+  assert.strictEqual(S.cyclicProfile(bl).peak, null, 'no cyclic feature in band-limited noise');
+  const a = Float32Array.from({ length: 4800 }, (_, k) => Math.sin(k / 10));
+  a[50] = NaN;
+  const y = S.audioPost({}, a, RATE);
+  assert.ok(Number.isFinite(y[4000]) && Math.abs(y[4000]) > 0.01, 'audio continues after a NaN');
+  const pulses = Float32Array.from({ length: 4000 }, (_, k) => (k % 100 < 10 ? 1 : 0));
+  pulses[7] = NaN;
+  assert.ok(Math.abs(S.estimatePeriod(pulses, 1).period - 100) < 0.5, 'period found despite a NaN');
+});
+
+test('estimateSymbolRate needs enough samples and symbols', () => {
+  const short = psk(4, 4800, 0, 200);
+  assert.strictEqual(S.estimateSymbolRate(short), null, '200 samples');
+  const tone = psk(4, 4800, 0, 2048); // 2048 samples: 205 symbols, plenty
+  assert.ok(Math.abs(S.estimateSymbolRate(tone).rate - 4800) < 100);
+});
