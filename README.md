@@ -90,6 +90,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
     - **Line spectrum:** the spectrum of |x|² or |Δf| (a line at the symbol rate), or of x², x⁴, x⁸ (a clean carrier line
       for BPSK, QPSK, 8PSK respectively, at that multiple of the carrier offset: the order with the clean line is the
       modulation order).
+    - **Folded:** the box power (whole box) or the amplitude (I/Q window) cut into one-period rows and stacked, so
+      what repeats at that period (a beacon, a TDMA frame, a preamble) lines up in a column; a lean means the period is a
+      little off. The period is estimated from the autocorrelation, or typed in ms.
     - **Power CCDF:** how often the instantaneous power exceeds its average by x dB, with the peak-to-average ratio and
       the Gaussian-noise curve. Constant-envelope signals (FM, FSK, GMSK) hug 0 dB; OFDM and noise follow the curve.
 

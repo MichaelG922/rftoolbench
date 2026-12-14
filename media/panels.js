@@ -171,6 +171,23 @@
     c.stroke();
   }
 
+  /** A folded series (SignalMath.fold): one period per row, the first at the top; x is the time within the period. */
+  function drawFold(canvas, f, lut, fmtT) {
+    const g = setup(canvas);
+    const { c } = g;
+    const fr = frame(g, -f.rows, 0, 0, f.period, fmtT, (v) => `${Math.round(-v)}`);
+    const img = c.createImageData(f.width, f.rows), px = new Uint32Array(img.data.buffer), span = f.hi - f.lo;
+    for (let k = 0; k < f.img.length; k++) {
+      const v = f.img[k];
+      px[k] = Number.isFinite(v) ? lut[Math.max(0, Math.min(255, Math.floor(((v - f.lo) / span) * 255)))] : 0xff080202;
+    }
+    const tmp = document.createElement('canvas');
+    tmp.width = f.width; tmp.height = f.rows;
+    tmp.getContext('2d').putImageData(img, 0, 0);
+    c.imageSmoothingEnabled = false;
+    c.drawImage(tmp, fr.x0, fr.y0, fr.pw, fr.ph);
+  }
+
   /** A line spectrum (SignalMath.lineSpectrum): level against frequency, the found line marked and labelled. */
   function drawLines(canvas, s, fmtHz) {
     const g = setup(canvas);
@@ -255,5 +272,5 @@
     c.fillText(`±${lim.toPrecision(2)} FS`, ox + 4 * dpr, oy + 3 * dpr);
   }
 
-  window.Panels = { drawPower, drawIQ, drawSeries, drawEye, drawLines, drawCcdf, drawConstellation };
+  window.Panels = { drawPower, drawIQ, drawSeries, drawEye, drawLines, drawCcdf, drawFold, drawConstellation };
 })();

@@ -1049,6 +1049,7 @@
   function drawRight() {
     const right = $('tdright').value, iq = td.data.iq;
     $('tdlines').hidden = right !== 'lines';
+    $('tdfoldtools').hidden = right !== 'fold';
     let note = '';
     if (right === 'const') Panels.drawConstellation($('tdconst'), iq, lut);
     else if (right === 'eye') {
@@ -1067,6 +1068,22 @@
       note = !sp.peak ? 'no line: this transform is flat' : order
         ? `line at ${fmtHz(sp.peak.freq)} → carrier offset ${fmtHz(sp.peak.freq / order)} if ${order === 2 ? 'BPSK' : order === 4 ? 'QPSK' : '8PSK'} (${sp.peak.prominence.toFixed(0)} dB over the median; a weak line means another order)`
         : `line at ${fmtHz(sp.peak.freq)} (${sp.peak.prominence.toFixed(0)} dB over the median): the symbol rate, if it stands clear`;
+    } else if (right === 'fold') {
+      const src = $('tdfoldsrc').value, pw = td.data.power;
+      const series = src === 'power' ? pw.db : td.derived.amp, dt = src === 'power' ? pw.dt : 1 / iq.rate;
+      const typed = parseFloat($('tdperiod').value) / 1e3;
+      const est = typed > 0 ? null : SignalMath.estimatePeriod(series, dt);
+      const period = typed > 0 ? typed : est && est.period;
+      if (!period) {
+        Panels.drawConstellation($('tdconst'), { i: new Float32Array(0), q: new Float32Array(0) }, lut);
+        note = `Nothing repeats clearly in the ${src === 'power' ? 'box power' : 'amplitude'}: type a period.`;
+      } else {
+        const f = SignalMath.fold(series, dt, period, { width: 256 });
+        Panels.drawFold($('tdconst'), f, lut, (t, st) => fmtTime(t, st));
+        $('tdperiod').placeholder = est ? `auto: ${(est.period * 1e3).toPrecision(5)}` : 'auto';
+        note = `${src === 'power' ? 'Box power' : 'Amplitude'} folded at ${(period * 1e3).toPrecision(6)} ms${est ? ` (estimated, correlation ${est.strength.toFixed(2)})` : ''}: ${f.rows} periods, one per row. `
+          + 'What repeats lines up in columns; a lean means the period is a little off.';
+      }
     } else {
       const r = td.ccdf || (td.ccdf = SignalMath.ccdf(iq));
       Panels.drawCcdf($('tdconst'), r);
@@ -1126,6 +1143,7 @@
   $('tdview').addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
   $('tdright').addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
   $('tdlines').addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
+  for (const id of ['tdfoldsrc', 'tdperiod']) $(id).addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
   $('tdgrid').addEventListener('change', () => { dirty.td = true; });
   $('tdestimate').addEventListener('click', () => estimateBaud(false));
   $('tdbaud').addEventListener('change', () => {

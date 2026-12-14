@@ -283,5 +283,68 @@
     return out;
   }
 
-  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, persistence, occupancy, audioPost, KINDS };
+  /** The repetition period of `series` (sampled every `dt` s) from its autocorrelation: the first lag past the first zero
+   *  crossing whose correlation is within 80 % of the strongest there (the fundamental, not a multiple), refined to a fraction of
+   *  a sample. -> {period (s), strength (correlation / zero-lag, 0..1)} or null when nothing repeats (strength < 0.2) or the
+   *  series spans fewer than three periods. */
+  function estimatePeriod(series, dt) {
+    const n = series.length;
+    if (n < 16) return null;
+    let mean = 0;
+    for (let k = 0; k < n; k++) mean += series[k] / n;
+    const m = 1 << Math.ceil(Math.log2(2 * n)), re = new Float64Array(m), im = new Float64Array(m);
+    for (let k = 0; k < n; k++) re[k] = Number.isFinite(series[k]) ? series[k] - mean : 0;
+    fft(re, im);
+    for (let k = 0; k < m; k++) { re[k] = re[k] * re[k] + im[k] * im[k]; im[k] = 0; }
+    fft(re, im); // the autocorrelation (real, symmetric: a forward transform does as well as the inverse)
+    const r0 = re[0];
+    if (!(r0 > 0)) return null;
+    const maxLag = Math.floor(n / 3), r = (k) => re[k] / r0 / (1 - k / n); // unbiased: lag k sums n - k products
+    let z = 1;
+    while (z < maxLag && r(z) > 0) z++;
+    let best = -Infinity;
+    for (let k = z; k < maxLag; k++) best = Math.max(best, r(k));
+    if (!(best >= 0.2)) return null;
+    let lag = z;
+    for (let k = z + 1; k < maxLag - 1; k++) if (r(k) >= 0.8 * best && r(k) >= r(k - 1) && r(k) >= r(k + 1)) { lag = k; break; }
+    const peakAt = (k) => { // k refined by a parabola through its neighbours
+      const a = r(k - 1), b = r(k), c = r(k + 1), den = a - 2 * b + c;
+      return k + (den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den)) : 0);
+    };
+    // the peak at the largest multiple `mult` of the lag that fits pins the period down m times as finely
+    let period = peakAt(lag);
+    const mult = Math.floor((maxLag - 2) / period);
+    if (mult >= 2) {
+      const centre = Math.round(mult * period), reach = Math.max(1, Math.ceil(mult / 2));
+      let k = centre;
+      for (let j = Math.max(2, centre - reach); j <= Math.min(maxLag - 2, centre + reach); j++) if (r(j) > r(k)) k = j;
+      if (r(k) >= 0.5 * r(lag)) period = peakAt(k) / mult;
+    }
+    return { period: period * dt, strength: Math.min(1, r(lag)) };
+  }
+
+  /** `series` (every `dt` s from `t0`) cut into rows of one `period`, stacked: what repeats at that period lines up in columns,
+   *  a slightly wrong period leans. -> {img (Float32Array rows x width, the mean of each cell, NaN for an empty one), rows, width,
+   *  lo, hi (2nd / 99.8th percentiles, for colour), period}. */
+  function fold(series, dt, period, { width = 256, maxRows = 1024 } = {}) {
+    if (!(period > 0)) throw new Error('fold: period must be positive');
+    const span = series.length * dt, rows = Math.max(1, Math.min(maxRows, Math.floor(span / period)));
+    const width2 = Math.max(4, Math.min(width, Math.round(period / dt)));
+    const sum = new Float64Array(rows * width2), cnt = new Uint32Array(rows * width2);
+    for (let k = 0; k < series.length; k++) {
+      const v = series[k];
+      if (!Number.isFinite(v)) continue;
+      const t = (k + 0.5) * dt, row = Math.floor(t / period);
+      if (row >= rows) break;
+      const col = Math.min(width2 - 1, Math.floor(((t - row * period) / period) * width2));
+      sum[row * width2 + col] += v; cnt[row * width2 + col]++;
+    }
+    const img = new Float32Array(rows * width2), vals = [];
+    for (let k = 0; k < img.length; k++) { img[k] = cnt[k] ? sum[k] / cnt[k] : NaN; if (cnt[k]) vals.push(img[k]); }
+    vals.sort((x, y) => x - y);
+    const lo = vals.length ? vals[Math.floor(0.02 * (vals.length - 1))] : 0, hi = vals.length ? vals[Math.floor(0.998 * (vals.length - 1))] : 1;
+    return { img, rows, width: width2, lo, hi: hi > lo ? hi : lo + 1, period };
+  }
+
+  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, persistence, occupancy, audioPost, estimatePeriod, fold, KINDS };
 })(typeof window !== 'undefined' ? window : globalThis);

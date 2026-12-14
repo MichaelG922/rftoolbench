@@ -189,3 +189,4 @@ kbd {
 }
 #listenmode { font-size: 11px; }
 #listennote { color: var(--axis-fg); font-size: 11px; align-self: center; }
+#tdperiod { width: 8.5em; }

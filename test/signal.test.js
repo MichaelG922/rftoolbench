@@ -203,3 +203,21 @@ test('audioPost removes DC, levels to half scale, and carries its state across c
   for (let k = 0; k < n; k++) assert.strictEqual(k < 1000 ? a[k] : b[k - 1000], y[k], `sample ${k}`);
   assert.strictEqual(S.audioPost({}, new Float32Array(10), rate)[5], 0, 'silence stays silent');
 });
+
+test('estimatePeriod finds a pulse train\'s period (not a multiple); fold lines the pulses up', () => {
+  const dt = 1e-4, n = 5000, period = 0.0103; // 1 ms pulses every 10.3 ms, with noise, over 0.5 s
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const x = Float32Array.from({ length: n }, (_, k) => ((k * dt) % period < 0.001 ? -20 : -60) + 2 * (rnd() - 0.5));
+  const e = S.estimatePeriod(x, dt);
+  assert.ok(e && Math.abs(e.period - period) < 0.05 * dt, `period ${e && e.period}`);
+  assert.ok(e.strength > 0.8, `strength ${e.strength}`);
+  const f = S.fold(x, dt, period, { width: 103 });
+  assert.strictEqual(f.rows, Math.floor((n * dt) / period));
+  for (let r = 0; r < f.rows; r++) {
+    assert.ok(f.img[r * f.width + 3] > -30, `row ${r}: pulse at the start of the period`);
+    assert.ok(f.img[r * f.width + 60] < -50, `row ${r}: quiet mid-period`);
+  }
+  const noise = Float32Array.from({ length: n }, () => rnd());
+  assert.strictEqual(S.estimatePeriod(noise, dt), null, 'noise does not repeat');
+  assert.throws(() => S.fold(x, dt, 0), /period must be positive/);
+});
