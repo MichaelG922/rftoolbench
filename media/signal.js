@@ -346,5 +346,72 @@
     return { img, rows, width: width2, lo, hi: hi > lo ? hi : lo + 1, period };
   }
 
-  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, persistence, occupancy, audioPost, estimatePeriod, fold, KINDS };
+  /** Cyclic domain profile by the FFT accumulation method: for each cycle frequency α in 0..rate, the strongest spectral coherence
+   *  |S^α(f)| / sqrt(S(f + α/2) S(f − α/2)) over f (0..1). Stationary noise has none (a floor near 1/sqrt(frames)); a digital
+   *  signal shows α at its symbol rate and multiples, however its pulses are filtered. Uses the middle `frames` x channels/4
+   *  samples of `iq`. -> {alphas (Hz), coh (Float32Array), dAlpha, frames, peak: {alpha, coh, prominence (x the median)} | null}. */
+  function cyclicProfile(iq, { channels = 32, frames = 2048, minAlpha = null } = {}) {
+    const { i: I, q: Q, rate } = iq, n = I.length, Np = channels, L = Np / 4;
+    let P = 1;
+    while (P * 2 <= frames && (P * 2 - 1) * L + Np <= n) P *= 2;
+    if (P < 16) throw new Error('cyclicProfile: too few samples');
+    const start = Math.floor((n - ((P - 1) * L + Np)) / 2);
+    // channelizer: Hamming-windowed Np-point FFTs every L samples, each bin's phase referred to the absolute sample time
+    const w = Float64Array.from({ length: Np }, (_, k) => 0.54 - 0.46 * Math.cos((TAU * k) / (Np - 1)));
+    const Xr = new Float64Array(Np * P), Xi = new Float64Array(Np * P), S = new Float64Array(Np);
+    const re = new Float64Array(Np), im = new Float64Array(Np);
+    for (let k = 0; k < P; k++) {
+      const a = start + k * L;
+      for (let j = 0; j < Np; j++) { re[j] = I[a + j] * w[j]; im[j] = Q[a + j] * w[j]; }
+      fft(re, im);
+      for (let f = 0; f < Np; f++) {
+        const fb = (f + Np / 2) % Np, ph = (-TAU * (f - Np / 2) * k * L) / Np; // fb: FFT bin of shifted channel f
+        const c = Math.cos(ph), sn = Math.sin(ph), xr = re[fb] * c - im[fb] * sn, xi = re[fb] * sn + im[fb] * c;
+        Xr[f * P + k] = xr; Xi[f * P + k] = xi; S[f] += (xr * xr + xi * xi) / P;
+      }
+    }
+    // each channel pair: the product's FFT over frames resolves α = (f1 - f2) rate / Np + q dα, for |q dα| <= rate / (2 Np)
+    const dAlpha = rate / (P * L), nA = Math.floor(rate / dAlpha) + 1, coh = new Float32Array(nA);
+    const wk = Float64Array.from({ length: P }, (_, k) => 0.54 - 0.46 * Math.cos((TAU * k) / (P - 1)));
+    let wsum = 0;
+    for (let k = 0; k < P; k++) wsum += wk[k];
+    const zr = new Float64Array(P), zi = new Float64Array(P), qMax = Math.floor(P / 8);
+    // channels 30 dB under the strongest are left out: outside a band-limited signal they hold only rounding noise, and
+    // normalising that by its tiny power turns any structure in it (block edges, the frame rate) into false coherence
+    const floor = 1e-3 * Math.max(...S);
+    for (let f1 = 0; f1 < Np; f1++) {
+      for (let f2 = 0; f2 < Np; f2++) {
+        const norm = Math.sqrt(S[f1] * S[f2]);
+        if (!(norm > 0) || S[f1] < floor || S[f2] < floor) continue;
+        for (let k = 0; k < P; k++) {
+          const ar = Xr[f1 * P + k], ai = Xi[f1 * P + k], br = Xr[f2 * P + k], bi = Xi[f2 * P + k];
+          zr[k] = (ar * br + ai * bi) * wk[k]; zi[k] = (ai * br - ar * bi) * wk[k];
+        }
+        fft(zr, zi);
+        const a0 = ((f1 - f2) * rate) / Np;
+        for (let q = -qMax; q <= qMax; q++) {
+          const alpha = Math.abs(a0 + q * dAlpha), idx = Math.round(alpha / dAlpha);
+          if (idx >= nA) continue;
+          const b = (q + P) % P, v = Math.hypot(zr[b], zi[b]) / wsum / norm;
+          if (v > coh[idx]) coh[idx] = v;
+        }
+      }
+    }
+    for (let k = 0; k < nA; k++) coh[k] = Math.min(1, coh[k]);
+    const alphas = Float64Array.from({ length: nA }, (_, k) => k * dAlpha);
+    // the peak: past the α = 0 lobe (one channel spacing), the lowest local maximum within 70 % of the strongest -- harmonics of
+    // the symbol rate can be as strong as the rate itself -- if it stands clear of the median
+    const from = Math.max(1, Math.ceil((minAlpha ?? rate / Np) / dAlpha));
+    const sorted = Float32Array.from(coh.subarray(from)).sort(), med = sorted[Math.floor(sorted.length / 2)] || 1e-9;
+    let best = -1;
+    for (let k = from; k < nA; k++) if (best < 0 || coh[k] > coh[best]) best = k;
+    let pick = best;
+    for (let k = from; k < best; k++) {
+      if (coh[k] >= 0.7 * coh[best] && coh[k] > 2.5 * med && coh[k] >= coh[k - 1] && (k + 1 >= nA || coh[k] >= coh[k + 1])) { pick = k; break; }
+    }
+    const peak = pick >= 0 && coh[pick] > 2.5 * med ? { alpha: alphas[pick], coh: coh[pick], prominence: coh[pick] / med } : null;
+    return { alphas, coh, dAlpha, frames: P, peak };
+  }
+
+  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, persistence, occupancy, audioPost, estimatePeriod, fold, cyclicProfile, KINDS };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -217,6 +217,38 @@
     }
   }
 
+  /** A cyclic domain profile (SignalMath.cyclicProfile): coherence 0..1 against cycle frequency α, the picked α and its multiples
+   *  marked. */
+  function drawCyclic(canvas, r, fmtHz) {
+    const g = setup(canvas);
+    const { c, dpr } = g;
+    const n = r.coh.length, aHi = r.alphas[n - 1];
+    const f = frame(g, 0, 1, 0, aHi, (v, st) => fmtHz(v, st), (v, st) => v.toFixed(st < 0.1 ? 2 : 1));
+    const xOf = (a) => f.x0 + (a / aHi) * f.pw, yOf = (v) => f.y0 + f.ph - v * f.ph;
+    if (r.peak) {
+      c.strokeStyle = 'rgba(255, 209, 102, 0.3)'; c.lineWidth = dpr; c.setLineDash([3 * dpr, 3 * dpr]);
+      c.beginPath();
+      for (let m = 2; m * r.peak.alpha <= aHi; m++) { const x = Math.round(xOf(m * r.peak.alpha)) + 0.5; c.moveTo(x, f.y0); c.lineTo(x, f.y0 + f.ph); }
+      c.stroke(); c.setLineDash([]);
+    }
+    const cols = Math.max(1, Math.round(f.pw));
+    c.beginPath();
+    for (let col = 0; col < cols; col++) { // max per pixel column, so a narrow feature survives
+      const ka = Math.floor((col * n) / cols), kb = Math.max(ka + 1, Math.floor(((col + 1) * n) / cols));
+      let mx = 0;
+      for (let k = ka; k < kb; k++) if (r.coh[k] > mx) mx = r.coh[k];
+      const x = f.x0 + col + 0.5;
+      if (col === 0) c.moveTo(x, yOf(mx)); else c.lineTo(x, yOf(mx));
+    }
+    c.strokeStyle = '#2f8cff'; c.lineWidth = dpr; c.stroke();
+    if (r.peak) {
+      const x = xOf(r.peak.alpha), y = yOf(r.peak.coh);
+      c.strokeStyle = '#ffd166'; c.beginPath(); c.moveTo(x, y - 4 * dpr); c.lineTo(x, f.y0); c.stroke();
+      c.fillStyle = '#ffd166'; c.textAlign = x > f.x0 + f.pw * 0.7 ? 'right' : 'left'; c.textBaseline = 'top';
+      c.fillText(`α ${fmtHz(r.peak.alpha)} · ${r.peak.coh.toFixed(2)}`, x + (c.textAlign === 'left' ? 4 : -4) * dpr, f.y0 + 2 * dpr);
+    }
+  }
+
   /** CCDF (SignalMath.ccdf): probability (log, 100 % .. 0.001 %) against dB above the average power, with the Gaussian noise curve
    *  for comparison. */
   function drawCcdf(canvas, r) {
@@ -272,5 +304,5 @@
     c.fillText(`±${lim.toPrecision(2)} FS`, ox + 4 * dpr, oy + 3 * dpr);
   }
 
-  window.Panels = { drawPower, drawIQ, drawSeries, drawEye, drawLines, drawCcdf, drawFold, drawConstellation };
+  window.Panels = { drawPower, drawIQ, drawSeries, drawEye, drawLines, drawCcdf, drawFold, drawCyclic, drawConstellation };
 })();

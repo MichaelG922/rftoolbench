@@ -93,6 +93,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
     - **Folded:** the box power (whole box) or the amplitude (I/Q window) cut into one-period rows and stacked, so
       what repeats at that period (a beacon, a TDMA frame, a preamble) lines up in a column; a lean means the period is a
       little off. The period is estimated from the autocorrelation, or typed in ms.
+    - **Cyclic spectrum:** the cyclic domain profile, the strongest spectral coherence (0–1) at each cycle frequency α
+      (FFT accumulation method). Stationary noise has none; a digital signal shows its symbol rate and multiples even
+      when filtering or noise hide the |x|² line. The lowest strong α is picked and its multiples dashed.
     - **Power CCDF:** how often the instantaneous power exceeds its average by x dB, with the peak-to-average ratio and
       the Gaussian-noise curve. Constant-envelope signals (FM, FSK, GMSK) hug 0 dB; OFDM and noise follow the curve.
 

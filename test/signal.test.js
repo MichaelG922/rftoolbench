@@ -221,3 +221,25 @@ test('estimatePeriod finds a pulse train\'s period (not a multiple); fold lines 
   assert.strictEqual(S.estimatePeriod(noise, dt), null, 'noise does not repeat');
   assert.throws(() => S.fold(x, dt, 0), /period must be positive/);
 });
+
+test('cyclicProfile: QPSK in noise shows its symbol rate; noise shows nothing', () => {
+  const sig = psk(4, 4800, 3000), nz = noise(sig.i.length, 21);
+  for (let k = 0; k < sig.i.length; k++) { sig.i[k] += nz.i[k]; sig.q[k] += nz.q[k]; } // noise at about the signal's power
+  const t0 = Date.now(), r = S.cyclicProfile(sig);
+  const ms = Date.now() - t0;
+  assert.ok(r.peak, 'a cyclic feature');
+  assert.ok(Math.abs(r.peak.alpha - 4800) <= 2 * r.dAlpha, `alpha ${r.peak.alpha}, step ${r.dAlpha}`);
+  assert.ok(ms < 3000, `took ${ms} ms`);
+  const n = S.cyclicProfile(noise(1 << 16, 4));
+  assert.ok(!n.peak || n.peak.prominence < 3, `noise peak ${JSON.stringify(n.peak)}`);
+  assert.throws(() => S.cyclicProfile(tone(1000, 64)), /too few samples/);
+  // band-limited (as the I/Q window is: cut from one FFT): the empty part of the band must not make false features
+  const bl = psk(4, 4800, 0), re = new Float64Array(bl.i), im = new Float64Array(bl.q), N = re.length;
+  S.fft(re, im);
+  for (let k = 0; k < N; k++) { const f = (k < N / 2 ? k : k - N) * (RATE / N); if (Math.abs(f) > 6000) { re[k] = 0; im[k] = 0; } }
+  for (let k = 0; k < N; k++) im[k] = -im[k];
+  S.fft(re, im); // inverse via conjugation
+  const blIq = { i: Float32Array.from(re, (v) => v / N), q: Float32Array.from(im, (v) => -v / N), rate: RATE, t0: 0 };
+  const b = S.cyclicProfile(blIq);
+  assert.ok(b.peak && Math.abs(b.peak.alpha - 4800) <= 2 * b.dAlpha, `band-limited: ${JSON.stringify(b.peak)}`);
+});

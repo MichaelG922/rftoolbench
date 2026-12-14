@@ -365,7 +365,7 @@ function viewerHtml(uri, csp, nonce) {
       <div class="col const"><div class="lbl tdtools">
           <select id="tdright" title="The analysis on the right">
             <option value="const">Constellation (I/Q density, raw)</option><option value="eye">Eye diagram</option>
-            <option value="lines">Line spectrum (symbol rate / modulation order)</option><option value="ccdf">Power CCDF</option><option value="fold">Folded (repeats at a period)</option></select>
+            <option value="lines">Line spectrum (symbol rate / modulation order)</option><option value="ccdf">Power CCDF</option><option value="fold">Folded (repeats at a period)</option><option value="cyclic">Cyclic spectrum (spectral coherence)</option></select>
           <span id="tdfoldtools" hidden><select id="tdfoldsrc" title="What is folded"><option value="power">box power (whole box)</option><option value="amp">amplitude (I/Q window)</option></select>
             <label title="The repetition period, in ms; empty: estimated from the autocorrelation">period <input id="tdperiod" type="number" min="0" step="any" placeholder="auto"> ms</label></span>
           <select id="tdlines" title="Transform whose spectrum is shown: lines reveal the symbol rate or, for xⁿ, a carrier at n × the offset" hidden>

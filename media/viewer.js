@@ -51,7 +51,7 @@
   const meas = { reqId: 0 }; // box measurement in flight
   // time-domain window: the box, its data and derived series, the middle plot's zoom (range) and drag (span), the symbol rate and
   // grid phase, and cached analyses
-  const td = { reqId: 0, data: null, box: null, derived: null, range: null, span: null, baud: 0, baudAuto: false, gridOffset: null, lineCache: {}, ccdf: null, freqRange: null };
+  const td = { reqId: 0, data: null, box: null, derived: null, range: null, span: null, baud: 0, baudAuto: false, gridOffset: null, lineCache: {}, ccdf: null, cyclic: null, freqRange: null };
   let hover = null; // {x, y} CSS px in the waterfall
   let drag = null;
   const dirty = { wf: true, overlay: true, spec: true, axes: true, mini: true, marks: true, td: false };
@@ -978,7 +978,7 @@
   function openTimeDomain(focus) {
     if (!sel) return;
     td.box = { ...sel };
-    td.data = null; td.ccdf = null; td.freqRange = null; td.lineCache = {};
+    td.data = null; td.ccdf = null; td.cyclic = null; td.freqRange = null; td.lineCache = {};
     if (td.baudAuto) td.gridOffset = null;
     if (focus === undefined) focus = play.t >= sel.t0 && play.t <= sel.t1 ? play.t : null;
     $('tdpanel').hidden = false;
@@ -1084,6 +1084,16 @@
         note = `${src === 'power' ? 'Box power' : 'Amplitude'} folded at ${(period * 1e3).toPrecision(6)} ms${est ? ` (estimated, correlation ${est.strength.toFixed(2)})` : ''}: ${f.rows} periods, one per row. `
           + 'What repeats lines up in columns; a lean means the period is a little off.';
       }
+    } else if (right === 'cyclic') {
+      let r = td.cyclic;
+      if (!r) { try { r = td.cyclic = SignalMath.cyclicProfile(iq); } catch (e) { r = null; note = `${e.message.replace(/^cyclicProfile: /, '')}: widen the box in time.`; } }
+      if (r) {
+        Panels.drawCyclic($('tdconst'), r, fmtHz);
+        note = r.peak
+          ? `Strongest cyclic feature at α = ${fmtHz(r.peak.alpha)} (coherence ${r.peak.coh.toFixed(2)}, ${r.peak.prominence.toFixed(0)}× the median; dashed: its multiples). For a digital signal, α is usually the symbol rate.`
+          : 'No cyclic feature stands out: noise, an analogue signal, or too little of the signal in the window.';
+        note += ` ${r.frames} frames, α resolution ${fmtHz(r.dAlpha)}.`;
+      } else Panels.drawConstellation($('tdconst'), { i: new Float32Array(0), q: new Float32Array(0) }, lut);
     } else {
       const r = td.ccdf || (td.ccdf = SignalMath.ccdf(iq));
       Panels.drawCcdf($('tdconst'), r);
