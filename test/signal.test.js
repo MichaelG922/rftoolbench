@@ -169,3 +169,25 @@ test('symbolPhase finds the middle of filtered symbols and the flat tops of FSK 
   assert.ok(tt >= 9 && tt <= 19, `FSK timing ${tt} samples into the symbol, expected on the flat top 9..19`);
   assert.strictEqual(S.symbolPhase(amp, RATE, 0), 0);
 });
+
+test('persistence counts each level per column; occupancy is the share of rows above the threshold', () => {
+  // 4 rows x 3 columns: column 0 always -80, column 1 -20 in one row (a burst) else -80, column 2 not finite in one row
+  const data = Float32Array.from([-80, -80, -80, -80, -20, -80, -80, -80, NaN, -80, -80, -80]);
+  const p = S.persistence(data, 4, 3, -100, 0, 10);
+  const at = (lvl, c) => p.hist[lvl * 3 + c];
+  assert.strictEqual(p.rows, 4);
+  assert.strictEqual(at(8, 0), 4, '-80 dB is level 8 of 10 counted from the top');
+  assert.deepStrictEqual([at(8, 1), at(2, 1)], [3, 1], 'the burst shows once at -20 dB');
+  assert.strictEqual(at(8, 2), 3, 'NaN rows are skipped');
+  assert.strictEqual(p.max, 4);
+  const clamp = S.persistence(Float32Array.of(10, -500), 1, 2, -100, 0, 10);
+  assert.deepStrictEqual([clamp.hist[0], clamp.hist[9 * 2 + 1]], [1, 1], 'out of range clamps to the end bins');
+  const skip = S.persistence(data, 4, 3, -100, 0, 10, (r) => r !== 1);
+  assert.strictEqual(skip.rows, 3);
+  assert.strictEqual(skip.hist[2 * 3 + 1], 0, 'the skipped row is not counted');
+
+  const occ = S.occupancy(data, 4, 3, (c) => (c === 0 ? Infinity : -50));
+  assert.ok(Number.isNaN(occ[0]), 'untested column');
+  assert.strictEqual(occ[1], 0.25);
+  assert.strictEqual(occ[2], 0);
+});

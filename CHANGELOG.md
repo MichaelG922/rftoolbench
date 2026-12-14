@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **Time / IQ signal identification:** amplitude, instantaneous frequency and unwrapped phase plots with zoom; a symbol rate
+  estimated from spectral lines (power envelope for PSK / QAM / ASK, frequency transitions for FSK), typed, or measured by
+  dragging across N symbols; a symbol timing grid aligned by maximum-energy timing; an eye diagram; line spectra of |x|²,
+  |Δf|, x², x⁴ and x⁸ (symbol rate, PSK order and carrier offset); a power CCDF with PAPR.
+- **Persistence spectrum:** how often each level occurs at each frequency over the visible waterfall, behind the traces.
+- **Occupancy:** the share of time each frequency is above the mask, with its mean.
 - Keyboard and mouse shortcut overlay: press **?** or the *?* toolbar button. A first-run tip points to it.
 - A clear error page, with likely fixes, *Try again* and *Reopen with…*, when a recording cannot be read (before: a bare
   VS Code error).

@@ -74,15 +74,29 @@ number of samples opens with a note suggesting the datatype may be wrong.
   - **Noise floor** (dBFS/Hz): the span's median bin, bias-corrected.
   - **C/N** of the box, and **peak SNR** per bin.
   - **99% occupied bandwidth.**
-- **Time / IQ** (**T**): a window for the box with three plots:
-  - Band power against time over the whole box.
-  - I and Q against time.
-  - A raw I/Q **constellation** (density plot).
+- **Time / IQ** (**T**): a window for working out what the signal in the box is.
+  - **Top:** band power against time over the whole box.
+  - **Middle:** *I / Q*, *Amplitude*, *Frequency* (instantaneous, from the phase step between samples) or *Phase*
+    (unwrapped) against time. Wheel zooms, double-click shows the whole window, and samples are marked once you are zoomed in
+    far enough to see them. FSK shows its tones in *Frequency*; OOK / ASK its keying in *Amplitude*.
+  - **Symbol rate:** opening the window estimates it from the strongest spectral line of the power envelope |x|² (filtered
+    PSK, QAM, ASK) or of the frequency transitions |Δf| (FSK). Or type it, or drag across N symbols on the middle plot
+    (N in *drag =*). *Grid* draws the symbol boundaries over the plot, aligned by maximum-energy timing; a click aligns them by
+    hand.
+  - **Right:** one of
+    - **Constellation:** the raw I/Q density.
+    - **Eye diagram:** the middle plot's series (I for I/Q and phase) folded two symbols wide at the symbol rate, the
+      sampling instant at 0.5 T and 1.5 T.
+    - **Line spectrum:** the spectrum of |x|² or |Δf| (a line at the symbol rate), or of x², x⁴, x⁸ (a clean carrier line
+      for BPSK, QPSK, 8PSK respectively, at that multiple of the carrier offset: the order with the clean line is the
+      modulation order).
+    - **Power CCDF:** how often the instantaneous power exceeds its average by x dB, with the peak-to-average ratio and
+      the Gaussian-noise curve. Constant-envelope signals (FM, FSK, GMSK) hug 0 dB; OFDM and noise follow the curve.
 
   The I/Q is the box's bins cut out of one FFT and inverse-transformed: a brick-wall band filter, for looking at.
   - It covers up to 2²¹ input samples (0.21 s at 10 Msps). For a longer box, the window sits on the playhead if it's in the box,
     else on the box's strongest stretch. Click the power plot to move it.
-  - Nothing is demodulated: no carrier, timing or symbol recovery.
+  - Nothing is demodulated: there is no carrier recovery, and the timing grid is a view, not a symbol decoder.
   - *Zoom* fits the view to the box. *Play* plays just that span.
   - *Extract…* (or **X**) channelizes the box out to its own file. See *Extracting signals* below.
   - *Copy candidate* copies the box as a candidates-file entry (absolute `frequency_hz`, `bandwidth_hz`, `start_time_s`,
@@ -93,6 +107,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
   - A blue averaged trace over a white live one. The average is exponential in linear power, each new line weighing 1/N;
     the depth menu sets N, from 2 to 128.
   - *Max hold* (orange) and *Min hold* (cyan) are optional.
+  - *Persistence* draws, behind the traces, how often each level occurred at each frequency over the visible waterfall rows
+    (hot = often), as a real-time analyser's density display does. A weak burst that an average hides, or two signals
+    sharing a frequency at different levels, stand out as separate bands.
   - Markers, mask and reference work from the average when it's shown, else the live line.
 - **Reference:**
   - *Freeze* (**R**) keeps the current trace as a dashed grey reference. It stays put by frequency while you zoom, and moves
@@ -104,6 +121,8 @@ number of samples opens with a note suggesting the datatype may be wrong.
   - The mask is drawn only over its own span. The trace's excess over it is filled red.
   - *Edit*: drag points, click to add one, right- or Alt-click to delete.
   - The mask is saved with the recording's markers and bands.
+  - *Occupancy* (with a mask) plots, in green on a 0–100 % scale, the share of the visible waterfall rows in which each
+    frequency is above the mask: a channel's duty cycle, with its mean over the mask's span.
   - **Find new energy** scans the whole recording over the mask's span:
     - Every sample is used, at the mask's bin width, with each row the per-bin peak of its frames.
     - Cells above the mask are joined into connected regions, bridging a one-row gap.
@@ -219,7 +238,7 @@ webview (media/viewer.js)         extension host (src/)                       wo
 No build step and no dependencies: the tests use Node's built-in runner (Node 18 or later; VS Code's own bundled Node works).
 
 ```bash
-node --test test/*.test.js                               # ~110 unit tests, ~3 s (see below)
+node --test test/*.test.js                               # ~120 unit tests, ~3 s (see below)
 node tools/devserver.js <recording> [--candidates FILE]  # the viewer in a browser, same host code (UI work / tests)
 python3 tools/package_vsix.py                            # -> dist/rftoolbench-<version>.vsix (no Node tooling needed)
 npx @vscode/vsce package                                 # or the standard packager (honours .vscodeignore)
@@ -232,6 +251,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 |---|---|
 | `util`, `datatypes` | SI parsing / formatting; every sample datatype, both byte orders, aligned and unaligned |
 | `formats`, `formats_edge` | SigMF, `.sdriq`, WAV / RF64, raw, sidecars, file-name metadata, and broken or odd files |
+| `signal` | symbol rate, timing, eye, line spectra, CCDF, persistence and occupancy on synthetic BPSK / QPSK / FSK / noise |
 | `dsp`, `analysis`, `mask` | FFT, windows, view planning, spectrogram rows, measurements, Time / IQ, masks and new-energy search |
 | `channelize`, `extract`, `extract_plan` | the decimator and resampler against direct reference implementations, extraction end to end, refusals |
 | `pool`, `session` | worker pool (including a worker dying mid-job), the host side of the viewer message by message, the error page |

@@ -179,6 +179,10 @@ const SHORTCUTS = [
     ['<kbd>X</kbd>', 'extract the box to SigMF'], ['<kbd>T</kbd>', 'Time / IQ view of the box'], ['<kbd>L</kbd>', 'label the box\'s band'],
     ['<kbd>Esc</kbd>', 'clear the selection / close a panel'],
   ]],
+  ['Time / IQ window', [
+    ['Wheel on the middle plot', 'zoom its time axis'], ['Double-click', 'whole I/Q window'],
+    ['Drag', 'measure N symbols (sets the symbol rate)'], ['Click', 'align the symbol grid'], ['Click the power plot', 'move the I/Q window there'],
+  ]],
   ['Markers and spectrum', [
     ['Shift + click', 'add a marker (snaps to the peak)'], ['<kbd>M</kbd>', 'marker at the cursor'], ['<kbd>P</kbd>', 'marker on the strongest point'],
     ['<kbd>Delete</kbd>', 'remove the last marker'], ['<kbd>R</kbd>', 'freeze the trace as a reference'], ['<kbd>?</kbd>', 'this help'],
@@ -220,6 +224,7 @@ function viewerHtml(uri, csp, nonce) {
       <label title="The spectrum line at the playhead"><input id="livetrace" type="checkbox" checked> Live</label>
       <label title="Exponential average of the live lines (video averaging), in linear power"><input id="avgtrace" type="checkbox" checked> Average</label>
       <select id="avgdepth" title="Averaging depth: each new line weighs 1/N"></select>
+      <label title="Persistence: how often each level occurred at each frequency over the visible waterfall rows (hot = often), behind the traces. Shows weak bursts that an average hides and a max hold merges"><input id="persist" type="checkbox"> Persistence</label>
       <label><input id="peakhold" type="checkbox"> Max hold</label>
       <label><input id="minhold" type="checkbox"> Min hold</label>
       <span class="sep"></span>
@@ -234,6 +239,7 @@ function viewerHtml(uri, csp, nonce) {
       <label title="Margin above the baseline">+<input id="maskmargin" type="number" step="1" value="6"> dB</label>
       <label title="Drag points; click to add; right- or Alt-click to delete"><input id="maskedit" type="checkbox" disabled> Edit</label>
       <button id="maskclear" disabled>Clear</button>
+      <label title="Occupancy: the share of the visible waterfall rows in which each frequency is above the mask (green, 0–100 % on the right)"><input id="occupancy" type="checkbox" disabled> Occupancy</label>
       <button id="maskscan" class="primary" disabled title="Scan the whole recording for energy above the mask">Find new energy</button>
       <span id="maskinfo"></span>
     </div>

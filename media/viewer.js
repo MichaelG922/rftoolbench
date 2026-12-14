@@ -22,6 +22,7 @@
     rangeBinHz: saved.rangeBinHz ?? null,
     speed: saved.speed || 1, colormapChosen: !!saved.colormapChosen, follow: true, peakHold: false, avgTrace: true,
     liveTrace: true, minHold: false, avgDepth: saved.avgDepth || 8, refDiff: false, maskEdit: false, helpSeen: !!saved.helpSeen,
+    persist: !!saved.persist, occupancy: false,
   };
   let lut = null;
   let view = null; // {t0, t1, f0, f1}: seconds from start, Hz relative to the centre frequency
@@ -68,6 +69,7 @@
   $('rowmode').value = ui.rowmode;
   $('timeaxis').value = ui.timeAxis;
   $('overviewToggle').checked = ui.overview;
+  $('persist').checked = ui.persist;
 
   const canvases = ['spec', 'dbaxis', 'faxis', 'taxis', 'wf', 'overlay', 'cbar', 'minimap'].reduce((m, id) => ((m[id] = $(id)), m), {});
   const ctx = Object.fromEntries(Object.entries(canvases).map(([k, c]) => [k, c.getContext('2d')]));
@@ -89,7 +91,7 @@
     vscode.setState({
       fileName: info && info.fileName, view, t: play.t, fft: ui.fft, window: ui.window, detail: ui.detail, rowmode: ui.rowmode,
       colormap: ui.colormap, colormapChosen: ui.colormapChosen, dbMin: ui.dbMin, dbMax: ui.dbMax, rangeBinHz: ui.rangeBinHz, speed: ui.speed,
-      timeAxis: ui.timeAxis, overview: ui.overview, avgDepth: ui.avgDepth, helpSeen: ui.helpSeen,
+      timeAxis: ui.timeAxis, overview: ui.overview, avgDepth: ui.avgDepth, helpSeen: ui.helpSeen, persist: ui.persist,
     });
   }
 
@@ -237,6 +239,7 @@
     if (span) cur.c2.putImageData(cur.img, 0, 0, 0, span[0], cols, span[1] - span[0] + 1);
     if (cur.count) prev = null;
     dirty.wf = true;
+    if (ui.persist || ui.occupancy) dirty.spec = true; // both are built from these rows
     status();
   }
 
@@ -425,6 +428,7 @@
       return j >= 0 && j < reference.data.length ? reference.data[j] + 10 * Math.log10(p.binHz / reference.binHz) : NaN;
     };
     const primary = primaryTrace();
+    if (ui.persist && !diffMode()) drawPersistence(c, w, h, lo, hi);
     if (diffMode()) {
       c.strokeStyle = 'rgba(255, 255, 255, 0.35)'; c.lineWidth = dpr;
       c.beginPath(); c.moveTo(0, yOf(0)); c.lineTo(w, yOf(0)); c.stroke();
@@ -443,10 +447,66 @@
       if (primary) { path(n, (i) => primary[i]); stroke('#2f8cff', 1.5); }
       if (mask) drawMask(c, w, h, dpr, yOf, primary, colF);
     }
+    if (ui.occupancy && mask && !diffMode()) drawOccupancy(c, w, h, dpr);
     c.font = `${10 * dpr}px ${fontFamily()}`;
     drawMarkers(c, w, h, dpr, true);
     bandHits = drawBandBars(c, w, dpr, dpr);
     if (hover) { c.strokeStyle = 'rgba(255, 255, 255, 0.35)'; c.lineWidth = dpr; c.beginPath(); c.moveTo(hover.x * dpr, 0); c.lineTo(hover.x * dpr, h); c.stroke(); }
+  }
+
+  // ---------- persistence and occupancy (from the waterfall rows in view) ----------
+  const persistCache = { key: '', canvas: null }, occCache = { key: '', occ: null };
+  /** The visible waterfall's rows as a density image behind the traces: per frequency column, how often each level occurred.
+   *  Levels are moved to the spectrum's bin width (the waterfall may be computed at another), like the reference trace. */
+  function drawPersistence(c, w, h, lo, hi) {
+    const im = cur && cur.count ? cur : prev;
+    if (!im || !im.count || !spec.plan) return;
+    const p = im.plan, shift = 10 * Math.log10(spec.plan.binHz / p.binHz), levels = Math.max(32, Math.min(256, Math.round(h / 2)));
+    const key = `${im.viewId}:${im.count}:${ui.rowmode}:${lo}:${hi}:${levels}:${shift.toFixed(3)}:${ui.colormap}`;
+    if (persistCache.key !== key) {
+      const data = ui.rowmode === 'peak' ? im.peak : im.mean;
+      const d = SignalMath.persistence(data, im.rows, im.cols, lo - shift, hi - shift, levels, (r) => im.have[r] === 1);
+      const cv = persistCache.canvas || (persistCache.canvas = document.createElement('canvas'));
+      cv.width = im.cols; cv.height = levels;
+      const c2 = cv.getContext('2d'), img = c2.createImageData(im.cols, levels), px = new Uint32Array(img.data.buffer);
+      const lt = Math.log1p(d.max || 1);
+      for (let k = 0; k < d.hist.length; k++) px[k] = d.hist[k] ? (lut[Math.min(255, 30 + Math.floor((Math.log1p(d.hist[k]) / lt) * 225))] & 0x00ffffff) | 0xd0000000 : 0;
+      c2.putImageData(img, 0, 0);
+      persistCache.key = key;
+    }
+    const x0 = fToX(p.freqLo, w), x1 = fToX(p.freqLo + im.cols * p.colHz, w);
+    c.imageSmoothingEnabled = false;
+    c.drawImage(persistCache.canvas, x0, 0, x1 - x0, h);
+  }
+
+  /** The share of the visible waterfall rows in which each column is above the mask, as a green line on a 0-100 % scale. */
+  function drawOccupancy(c, w, h, dpr) {
+    const im = cur && cur.count ? cur : prev;
+    if (!im || !im.count) return;
+    const p = im.plan, shift = 10 * Math.log10(p.binHz / mask.binHz), fLo = mask.points[0].f, fHi = mask.points[mask.points.length - 1].f;
+    const thr = (col) => { const f = absFreq(p.freqLo + (col + 0.5) * p.colHz); return f < fLo || f > fHi ? Infinity : maskAt(mask.points, f) + shift; };
+    const key = `${im.viewId}:${im.count}:${ui.rowmode}:${JSON.stringify(mask)}`;
+    if (occCache.key !== key) {
+      occCache.key = key;
+      occCache.occ = SignalMath.occupancy(ui.rowmode === 'peak' ? im.peak : im.mean, im.rows, im.cols, thr, (r) => im.have[r] === 1);
+    }
+    const occ = occCache.occ;
+    const yOf = (v) => h - 4 * dpr - v * (h - 16 * dpr);
+    c.beginPath();
+    let pen = false, sum = 0, cnt = 0;
+    for (let i = 0; i < occ.length; i++) {
+      if (!Number.isFinite(occ[i])) { pen = false; continue; }
+      sum += occ[i]; cnt++;
+      const x = fToX(p.freqLo + (i + 0.5) * p.colHz, w), y = yOf(occ[i]);
+      if (pen) c.lineTo(x, y); else c.moveTo(x, y);
+      pen = true;
+    }
+    c.strokeStyle = '#3ddc84'; c.lineWidth = 1.25 * dpr; c.stroke();
+    c.fillStyle = '#3ddc84'; c.font = `${10 * dpr}px ${fontFamily()}`; c.textBaseline = 'top';
+    c.textAlign = 'left';
+    c.fillText(`Occupancy above the mask${cnt ? ` · mean ${(100 * sum / cnt).toFixed(1)} % over its span` : ''}`, 6 * dpr, 4 * dpr);
+    c.textAlign = 'right';
+    for (const v of [0, 0.5, 1]) c.fillText(`${v * 100}%`, w - 6 * dpr, yOf(v) - (v === 1 ? 0 : 11 * dpr));
   }
 
   /** The mask line over its own span (the only part a scan tests), the trace's excess over it filled red, and (editing) its points
@@ -1055,7 +1115,7 @@
   function setMask(m) {
     mask = m;
     if (!mask) { ui.maskEdit = false; $('maskedit').checked = false; }
-    for (const id of ['maskedit', 'maskclear', 'maskscan']) $(id).disabled = !mask;
+    for (const id of ['maskedit', 'maskclear', 'maskscan', 'occupancy']) $(id).disabled = !mask;
     maskInfo();
     saveMarks();
   }
@@ -1427,6 +1487,8 @@
   const onChange = (id, fn) => $(id).addEventListener('change', fn);
   onChange('fft', (e) => { ui.fft = e.target.value === 'auto' ? 'auto' : +e.target.value; requestView(); requestSpectrum(); persist(); });
   onChange('window', (e) => { ui.window = e.target.value; requestView(); requestSpectrum(); requestOverview(); persist(); });
+  onChange('persist', (e) => { ui.persist = e.target.checked; dirty.spec = true; persist(); });
+  onChange('occupancy', (e) => { ui.occupancy = e.target.checked; dirty.spec = true; });
   onChange('detail', (e) => { ui.detail = e.target.value; requestView(); persist(); });
   onChange('rowmode', (e) => { ui.rowmode = e.target.value; recolourAll(cur); recolourAll(prev); recolourAll(mini.im); dirty.wf = dirty.mini = true; persist(); });
   onChange('colormap', (e) => {
@@ -1535,7 +1597,7 @@
     nextMarker = markers.length + 1;
     userBands = (msg.marks && msg.marks.bands || []).map((b) => ({ ...b, user: true }));
     mask = msg.marks && msg.marks.mask && msg.marks.mask.points && msg.marks.mask.points.length >= 2 ? msg.marks.mask : null;
-    for (const id of ['maskedit', 'maskclear', 'maskscan']) $(id).disabled = !mask;
+    for (const id of ['maskedit', 'maskclear', 'maskscan', 'occupancy']) $(id).disabled = !mask;
     maskInfo();
     scan.events = []; scan.running = false; $('eventpanel').hidden = true;
     cands.items = []; cands.selected = null; $('candpanel').hidden = true; // the host re-sends a remembered file after init

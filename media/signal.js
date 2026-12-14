@@ -230,5 +230,41 @@
     return { points: out, papr, at: { p10: dbAt(0.1), p1: dbAt(0.01), p01: dbAt(0.001), p001: dbAt(0.0001) } };
   }
 
-  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, KINDS };
+  /** Persistence (density) spectrum from spectrogram rows: for each column, a histogram of the rows' levels over [lo, hi) in
+   *  `levels` steps -- how often each level occurred at each frequency, as a real-time analyser's digital-phosphor display shows.
+   *  data: rows x cols dB values; rowOk(r): whether row r holds data (rows still computing are skipped). Levels outside the range
+   *  are clamped into the top / bottom bin. -> {hist: Uint32Array(levels * cols), levels (row 0 = hi), cols, rows (counted), max}. */
+  function persistence(data, rows, cols, lo, hi, levels, rowOk = () => true) {
+    const hist = new Uint32Array(levels * cols), scale = levels / (hi - lo);
+    let counted = 0, max = 0;
+    for (let r = 0; r < rows; r++) {
+      if (!rowOk(r)) continue;
+      counted++;
+      const o = r * cols;
+      for (let c = 0; c < cols; c++) {
+        const v = data[o + c];
+        if (!Number.isFinite(v)) continue;
+        const lvl = Math.min(levels - 1, Math.max(0, Math.floor((hi - v) * scale)));
+        const x = ++hist[lvl * cols + c];
+        if (x > max) max = x;
+      }
+    }
+    return { hist, levels, cols, rows: counted, max };
+  }
+
+  /** Occupancy: the fraction of rows in which each column is above threshold(c) (dB; Infinity = not tested -> NaN).
+   *  -> Float32Array(cols) of 0..1. */
+  function occupancy(data, rows, cols, threshold, rowOk = () => true) {
+    const above = new Uint32Array(cols), thr = Float64Array.from({ length: cols }, (_, c) => threshold(c));
+    let counted = 0;
+    for (let r = 0; r < rows; r++) {
+      if (!rowOk(r)) continue;
+      counted++;
+      const o = r * cols;
+      for (let c = 0; c < cols; c++) if (data[o + c] > thr[c]) above[c]++;
+    }
+    return Float32Array.from(above, (a, c) => (counted && Number.isFinite(thr[c]) ? a / counted : NaN));
+  }
+
+  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, persistence, occupancy, KINDS };
 })(typeof window !== 'undefined' ? window : globalThis);
