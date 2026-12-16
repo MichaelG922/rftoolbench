@@ -42,6 +42,10 @@
   const scan = { reqId: 0, running: false, events: [], selected: -1, show: true };
   // a candidates file shown over the recording (README: Candidates file format): items {id, f0, f1 (absolute Hz), t0, t1, label?, records?}
   const cands = { items: [], selected: null, show: true, ids: true, filter: '', name: '' };
+  // ground truth: the truth file's boxes (SigMF annotations show as annotations), and the last score ({result, truth, byCand:
+  // id -> 'hit' | 'false', byTruth: id -> 'hit' | 'miss'}), cleared when the candidates or the truth change
+  let truth = { boxes: [], name: null }, scored = null;
+  const SCORE_COLOUR = { hit: '#3ddc84', false: '#ff5c5c', miss: '#ffa53d' };
   const CAND = '#4dd8ff';
   const CAND_ROWS = 2000; // rows listed at once (all of them are drawn)
   const MASK = '#ff5a36';
@@ -359,6 +363,7 @@
     }
     drawMarkers(c, w, h, dpr, false);
     drawEvents(c, w, h, dpr);
+    drawTruth(c, w, h, dpr);
     drawCandidates(c, w, h, dpr);
     for (const b of allBands()) { // faint band edges down the waterfall; the labelled bars sit at its top
       c.strokeStyle = 'rgba(194, 60, 194, 0.35)'; c.lineWidth = dpr; c.setLineDash([4 * dpr, 4 * dpr]);
@@ -1421,6 +1426,7 @@
   function onCandidates(msg) {
     if (msg.error) { $('status').textContent = `Candidates: ${msg.error}`; return; }
     cands.items = msg.candidates; cands.selected = null; cands.name = msg.name;
+    if (scored) clearScore(); // another detector's output
     const statuses = [...new Set(msg.candidates.map(candStatus).filter(Boolean))].sort();
     const f = $('candfilter');
     f.innerHTML = '';
@@ -1492,14 +1498,63 @@
       if (!candVisible(k)) continue;
       const b = candBox(k, w, h, dpr);
       if (!b) continue;
-      const on = k === cands.selected;
-      c.strokeStyle = on ? '#ffd166' : CAND;
+      const on = k === cands.selected, st = scored && scored.byCand.get(k.id);
+      c.strokeStyle = on ? '#ffd166' : st ? SCORE_COLOUR[st] : CAND;
       c.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
       if (cands.ids && (b.x1 - b.x0 > 30 * dpr || on) && b.y1 - b.y0 > 12 * dpr) {
-        c.fillStyle = on ? '#ffd166' : CAND;
+        c.fillStyle = on ? '#ffd166' : st ? SCORE_COLOUR[st] : CAND;
         c.fillText(k.label ? `${k.id} ${k.label}` : k.id, Math.max(0, b.x0) + 2 * dpr, Math.max(0, b.y0) + 2 * dpr);
       }
     }
+  }
+  /** Truth boxes, dashed: the truth file's always (cyan), and after scoring the missed ones (orange) and the found (green). */
+  function drawTruth(c, w, h, dpr) {
+    const boxes = scored ? scored.truth : truth.boxes;
+    if (!boxes.length) return;
+    c.lineWidth = 1.25 * dpr; c.setLineDash([4 * dpr, 3 * dpr]);
+    c.textBaseline = 'bottom'; c.textAlign = 'left';
+    for (const k of boxes) {
+      const b = candBox(k, w, h, dpr);
+      if (!b) continue;
+      const st = scored && scored.byTruth.get(k.id);
+      const colour = st ? SCORE_COLOUR[st] : 'rgba(77, 216, 255, 0.85)';
+      c.strokeStyle = colour;
+      c.strokeRect(b.x0 - 2 * dpr, b.y0 - 2 * dpr, b.x1 - b.x0 + 4 * dpr, b.y1 - b.y0 + 4 * dpr);
+      if (cands.ids && b.y1 - b.y0 > 12 * dpr) { c.fillStyle = colour; c.fillText(`${k.id}${st === 'miss' ? ' missed' : ''}`, Math.max(0, b.x0), Math.min(h, b.y1 + 13 * dpr)); }
+    }
+    c.setLineDash([]); c.textBaseline = 'top';
+  }
+  function onTruth(msg) {
+    truth = { boxes: msg.boxes || [], name: msg.name || null };
+    if (msg.error) $('status').textContent = `Truth: ${msg.error}`;
+    if (scored) clearScore(); // scored against the old truth
+    dirty.overlay = true;
+  }
+  function clearScore() {
+    scored = null;
+    $('candscoreline').hidden = true; $('candsavescore').disabled = true;
+    dirty.overlay = true;
+  }
+  function onScoreResult(msg) {
+    if (msg.error) { clearScore(); $('candscoreline').hidden = false; $('candscoreline').textContent = `⚠ ${msg.error}`; return; }
+    const r = msg.result, pct = (x) => (x === null ? '–' : `${(100 * x).toFixed(1)} %`);
+    scored = {
+      result: r, truth: msg.truth,
+      byCand: new Map([...r.matches.map((m) => [m.detection, 'hit']), ...r.false.map((id) => [id, 'false'])]),
+      byTruth: new Map([...r.matches.map((m) => [m.truth, 'hit']), ...r.missed.map((id) => [id, 'miss'])]),
+    };
+    const el = $('candscoreline');
+    el.innerHTML = '';
+    const span = (text, cls, title) => { const e = document.createElement('span'); e.textContent = text; if (cls) e.className = cls; if (title) e.title = title; el.appendChild(e); };
+    span(`vs ${msg.truthName} (${r.truth} truth, IoU ≥ ${r.threshold}): `, '', msg.truthSource === 'annotations' ? 'the recording\'s SigMF annotations' : 'the truth file');
+    span(`${r.hits} hit${r.hits === 1 ? '' : 's'}`, 'hit'); span(' · ');
+    span(`${r.misses} missed`, 'miss'); span(' · ');
+    span(`${r.false_alarms} false alarm${r.false_alarms === 1 ? '' : 's'}`, 'fa');
+    span(` · precision ${pct(r.precision)} · recall ${pct(r.recall)} · F1 ${r.f1 === null ? '–' : r.f1.toFixed(3)}`);
+    if (r.errors.start_s) span(` · start error rms ${fmtTime(r.errors.start_s.rms)}, centre error rms ${fmtHz(r.errors.centre_hz.rms)}`);
+    el.hidden = false;
+    $('candsavescore').disabled = false;
+    dirty.overlay = true;
   }
   /** The visible candidate under CSS point (x, y) of the waterfall (the smallest, when they overlap), or null. */
   function candidateAt(x, y) {
@@ -1738,7 +1793,18 @@
   });
   $('candreload').addEventListener('click', () => vscode.postMessage({ type: 'pickCandidates' }));
   $('candclose').addEventListener('click', () => { $('candpanel').hidden = true; });
+  $('candscore').addEventListener('click', () => {
+    const th = +$('candiou').value;
+    if (!(th > 0 && th <= 1)) { $('candscoreline').hidden = false; $('candscoreline').textContent = '⚠ IoU threshold: above 0, at most 1'; return; }
+    vscode.postMessage({ type: 'score', threshold: th });
+  });
+  $('candsavescore').addEventListener('click', () => vscode.postMessage({ type: 'saveScore' }));
+  $('seltruth').addEventListener('click', () => {
+    if (!sel) return;
+    vscode.postMessage({ type: 'addTruth', boxes: [{ t0: sel.t0, t1: sel.t1, f0: absFreq(sel.f0), f1: absFreq(sel.f1) }] });
+  });
   $('candclear').addEventListener('click', () => {
+    if (scored) clearScore();
     cands.items = []; cands.selected = null; $('candpanel').hidden = true; dirty.overlay = true;
     vscode.postMessage({ type: 'clearCandidates' });
   });
@@ -2018,6 +2084,8 @@
       case 'timedomainResult': onTimeDomain(msg); break;
       case 'maskScanProgress': case 'maskScanResult': onScan(msg); break;
       case 'candidates': onCandidates(msg); break;
+      case 'truth': onTruth(msg); break;
+      case 'scoreResult': onScoreResult(msg); break;
       case 'audioPlan': case 'audioChunk': case 'audioEnd': onAudio(msg); break;
       case 'filterOverlay': filterOverlay = msg.overlay; renderInfo(); dirty.spec = true; break;
       case 'compare': onCompare(msg.info); break;

@@ -6,6 +6,10 @@
 - **Compare With Another Recording:** its spectrum as a second trace, lined up in absolute frequency and in time (by the
   extraction's recorded origin, `core:datetime`, or an offset). It can also open beside this one with the playhead, and
   optionally the zoom, linked. Extractions now record where in their source they start (`rftoolbench:source`). (#4)
+- **Detector scoring:** **Add to truth** labels ground truth, as SigMF annotations (only inserted: the rest of the file stays as
+  it was) or as a truth file. **Score** matches the loaded candidates to the truth at an IoU threshold, colours them as
+  hits, misses and false alarms, and reports precision, recall and timing and frequency errors. **Save score…** writes JSON,
+  and `rftoolbench score` runs the same in CI with `--min-precision` / `--min-recall`. (#7)
 - **Command line:** `rftoolbench render` writes a deterministic spectrogram / spectrum PNG, and `rftoolbench measure` prints the
   box measurements and Time / IQ estimates as JSON. Both use the viewer's DSP code. (#11)
 - **Generate Test Signal:** a SigMF recording from a JSON recipe of tones, chirps, noise and PSK / QAM / FSK / OOK bursts, each

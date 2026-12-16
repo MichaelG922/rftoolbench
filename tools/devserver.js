@@ -103,6 +103,8 @@ function main() {
         compareOffset: () => console.log('[compareOffset]'),
         linkCursor: (m) => { console.log(`[linkCursor] ${m.t}`); post({ type: 'devLink', ...m }); },
         linkView: (m) => { console.log(`[linkView] ${JSON.stringify(m)}`); post({ type: 'devLink', ...m }); },
+        addTruth: (m) => console.log(`[addTruth] ${JSON.stringify(m.boxes)}`),
+        saveScore: () => console.log(`[saveScore]\n${JSON.stringify(session.lastScore)}`),
       },
     });
     // Compare With, as the extension sets it up: the other recording's spectrum as a second trace

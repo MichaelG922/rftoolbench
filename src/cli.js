@@ -6,6 +6,7 @@
 //                       [--window hann] [--colormap nightfire] [--range LO:HI (dBFS)] [--out file.png]
 //   rftoolbench measure <recording> [box] [--window hann] [--no-time-domain]
 //   box: [--time T0:T1 (s)] [--freq LO:HI (absolute Hz) | --offset LO:HI (Hz from the centre)]
+//   rftoolbench score   <recording> --candidates FILE [--truth FILE] [--threshold 0.5] [--min-precision P] [--min-recall R]
 //   recording: [--sample-rate R] [--center F] [--datatype T] [--member NAME (an .npz array)]
 //   Values take SI suffixes (2.4M, 500k).
 
@@ -20,6 +21,8 @@ const { planView, computeRows } = require('./dsp/spectrogram');
 const { measureBox, timeDomain } = require('./dsp/analysis');
 const { WINDOWS } = require('./dsp/fft');
 const { parseSi } = require('./util');
+const candidates = require('./candidates');
+const score = require('./score');
 
 const MEDIA = path.join(__dirname, '..', 'media');
 let media = null;
@@ -73,13 +76,15 @@ const fftSize = (v) => {
 const OPTIONS = {
   '--time': 'time', '--freq': 'freq', '--offset': 'offset', '--kind': 'kind', '--width': 'width', '--height': 'height', '--fft': 'fft',
   '--window': 'window', '--colormap': 'colormap', '--range': 'range', '--out': 'out', '--sample-rate': 'sampleRate', '--center': 'centerFreq',
-  '--datatype': 'datatype', '--member': 'member', '--focus': 'focus',
+  '--datatype': 'datatype', '--member': 'member', '--focus': 'focus', '--candidates': 'candidates', '--truth': 'truth', '--threshold': 'threshold',
+  '--min-precision': 'minPrecision', '--min-recall': 'minRecall',
 };
 const FLAGS = { '--no-time-domain': 'noTimeDomain' };
 // options only one command takes
 const ONLY = {
   render: ['kind', 'width', 'height', 'fft', 'colormap', 'range', 'out'],
   measure: ['noTimeDomain', 'focus'],
+  score: ['candidates', 'truth', 'threshold', 'minPrecision', 'minRecall'],
 };
 
 function parseArgs(argv) {
@@ -263,10 +268,34 @@ function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft 
 
 // ---------------------------------------------------------------- main
 
+// ---------------------------------------------------------------- score
+
+/** Scores a candidates file against the recording's ground truth (score.js). -> {result (JSON-ready), pass}. */
+function scoreRecording(d, o) {
+  if (!o.candidates) throw new Error('score needs --candidates FILE (the detector output)');
+  const threshold = o.threshold === undefined ? 0.5 : Number(o.threshold);
+  const truth = o.truth ? { source: 'file', path: path.resolve(o.truth), boxes: candidates.load(path.resolve(o.truth)).candidates } : score.loadTruth(d);
+  if (!truth.boxes.length) throw new Error(`no ground truth: give --truth FILE, put ${path.basename(score.truthPath(d))} beside the recording, or annotate its SigMF`);
+  const det = candidates.load(path.resolve(o.candidates));
+  const result = score.score(truth.boxes, det.candidates, { threshold });
+  const limits = { precision: o.minPrecision === undefined ? null : Number(o.minPrecision), recall: o.minRecall === undefined ? null : Number(o.minRecall) };
+  for (const [k, v] of Object.entries(limits)) if (v !== null && !(v >= 0 && v <= 1)) throw new Error(`--min-${k}: 0 to 1, got ${o[k === 'precision' ? 'minPrecision' : 'minRecall']}`);
+  const fails = Object.entries(limits).filter(([k, v]) => v !== null && !(result[k] >= v)).map(([k, v]) => `${k} ${result[k] === null ? 'undefined' : result[k].toFixed(4)} < ${v}`);
+  return {
+    result: {
+      recording: path.basename(d.dataPath), candidates_file: path.resolve(o.candidates), truth_file: truth.path, truth_source: truth.source,
+      candidates_skipped: det.skipped, ...result, ...(fails.length ? { failed: fails } : {}),
+    },
+    pass: !fails.length,
+  };
+}
+
 const USAGE = `usage:
   rftoolbench render  <recording> [--time T0:T1] [--freq LO:HI | --offset LO:HI] [--kind spectrogram|spectrum]
                       [--width 1024] [--height 512] [--fft auto|N] [--window hann] [--colormap nightfire] [--range LO:HI] [--out file.png]
   rftoolbench measure <recording> [--time T0:T1] [--freq LO:HI | --offset LO:HI] [--window hann] [--focus T] [--no-time-domain]
+  rftoolbench score   <recording> --candidates FILE [--truth FILE] [--threshold 0.5 (IoU)] [--min-precision P] [--min-recall R]
+                      (exit 3 when below a minimum)
   recording metadata: [--sample-rate R] [--center F] [--datatype T] [--member NAME]
   times in s (or 250ms, 40us); frequencies in Hz (or 2.4M, 250k); --opt=value works too`;
 
@@ -277,15 +306,16 @@ function main(argv, io = { stdout: (s) => process.stdout.write(s), stderr: (s) =
   try { o = parseArgs(argv); } catch (e) { io.stderr(`${e.message}\n${USAGE}\n`); return 2; }
   if (o.help) { io.stdout(`${USAGE}\n`); return 0; }
   const cmd = o._[0];
-  if (!['render', 'measure'].includes(cmd) || o._.length !== 2) { io.stderr(`${USAGE}\n`); return 2; }
-  const other = cmd === 'render' ? 'measure' : 'render', wrong = ONLY[other].find((k) => o[k] !== undefined);
+  if (!['render', 'measure', 'score'].includes(cmd) || o._.length !== 2) { io.stderr(`${USAGE}\n`); return 2; }
+  const wrong = Object.keys(ONLY).filter((c) => c !== cmd).flatMap((c) => ONLY[c].filter((k) => o[k] !== undefined && !ONLY[cmd].includes(k)).map((k) => [c, k]))[0];
   if (wrong) {
-    const flag = Object.keys(OPTIONS).find((f) => OPTIONS[f] === wrong) || Object.keys(FLAGS).find((f) => FLAGS[f] === wrong);
-    io.stderr(`${flag} is for ${other}, not ${cmd}\n${USAGE}\n`);
+    const [owner, key] = wrong;
+    const flag = Object.keys(OPTIONS).find((f) => OPTIONS[f] === key) || Object.keys(FLAGS).find((f) => FLAGS[f] === key);
+    io.stderr(`${flag} is for ${owner}, not ${cmd}\n${USAGE}\n`);
     return 2;
   }
   try {
-    const d = openRecording(o), box = boxOf(o, d);
+    const d = openRecording(o);
     for (const n of d.notes || []) {
       // an .npz with several arrays: the viewer's advice does not apply here
       if (/ arrays in .*: showing /.test(n)) { if (!o.member) io.stderr(`note: ${n.replace(/ \(close the tab.*\)$/, '')} (give --member NAME for another)\n`); continue; }
@@ -293,6 +323,13 @@ function main(argv, io = { stdout: (s) => process.stdout.write(s), stderr: (s) =
     }
     if (o.member && d.format !== 'NumPy .npz') throw new Error('--member is for .npz files');
     if (o.focus !== undefined && o.noTimeDomain) throw new Error('--focus places the Time / IQ window, which --no-time-domain leaves out');
+    if (cmd === 'score') {
+      const r = scoreRecording(d, o);
+      io.stdout(`${JSON.stringify(r.result, null, 2)}\n`);
+      if (!r.pass) io.stderr(`below the minimum: ${r.result.failed.join(', ')}\n`);
+      return r.pass ? 0 : 3;
+    }
+    const box = boxOf(o, d); // after the notes, which may explain why the box does not fit
     if (cmd === 'measure') {
       io.stdout(`${JSON.stringify(measure(d, box, { window: o.window || 'hann', timeDomain: !o.noTimeDomain }), null, 2)}\n`);
       return 0;
@@ -311,4 +348,4 @@ function main(argv, io = { stdout: (s) => process.stdout.write(s), stderr: (s) =
   } catch (e) { io.stderr(`${e.message}\n`); return 1; }
 }
 
-module.exports = { main, measure, render, png, parseArgs, boxOf, openRecording, autoRange };
+module.exports = { scoreRecording, main, measure, render, png, parseArgs, boxOf, openRecording, autoRange };

@@ -12,6 +12,7 @@ const { planView } = require('./dsp/spectrogram');
 const { WINDOWS } = require('./dsp/fft');
 const { findEvents, validateMask } = require('./dsp/mask');
 const candidates = require('./candidates');
+const score = require('./score');
 const { audioPlan } = require('./dsp/demod');
 const codegen = require('./codegen');
 
@@ -65,6 +66,7 @@ class ViewerSession {
     const file = this.options.candidatesFile && this.options.candidatesFile();
     if (file) this.showCandidates(file, true);
     if (this.compare) this.postCompare(); // the webview was reloaded
+    this.postTruth();
   }
 
   /** Posts the candidates in `file` (candidates.js) with any mismatch notes. `quiet`: a remembered file that has gone is forgotten
@@ -78,7 +80,31 @@ class ViewerSession {
       this.post({ type: 'candidates', error: e.code === 'ENOENT' ? `${path.basename(file)} not found` : e.message });
       return;
     }
+    this.candidatesPath = file;
     this.post({ type: 'candidates', name: path.basename(file), dir: path.basename(path.dirname(file)), ...list, notes: candidates.check(list, this.getDesc()) });
+  }
+
+  // ---------- ground truth and scoring ----------
+  /** The truth file's boxes to the webview (drawn dashed); SigMF annotations are shown as annotations already. */
+  postTruth() {
+    let t = { source: null, boxes: [] };
+    try { t = score.loadTruth(this.getDesc()); } catch (e) { this.post({ type: 'truth', error: e.message, boxes: [] }); return; }
+    this.post({ type: 'truth', source: t.source, name: t.path ? path.basename(t.path) : null, boxes: t.source === 'file' ? t.boxes : [] });
+  }
+  /** Scores the loaded candidates against the recording's truth at overlap `threshold` (score.js). Posts {type: 'scoreResult',
+   *  result, truth (boxes), truthSource, truthName} or {error}; keeps the last for saving. */
+  scoreCandidates(threshold) {
+    const fail = (error) => { this.lastScore = null; this.post({ type: 'scoreResult', error }); };
+    if (!this.candidatesPath) return fail('load a candidates file (your detector\'s output) first');
+    const desc = this.getDesc();
+    const truth = score.loadTruth(desc);
+    if (!truth.boxes.length) return fail(`no ground truth: label boxes with Add to truth (selection panel), or put ${path.basename(score.truthPath(desc))} beside the recording`);
+    const det = candidates.load(this.candidatesPath).candidates;
+    const result = score.score(truth.boxes, det, { threshold });
+    this.lastScore = {
+      recording: path.basename(desc.dataPath), candidates_file: this.candidatesPath, truth_file: truth.path, truth_source: truth.source, ...result,
+    };
+    this.post({ type: 'scoreResult', result, truth: truth.boxes, truthSource: truth.source, truthName: path.basename(truth.path) });
   }
 
   async handle(msg) {
@@ -103,7 +129,8 @@ class ViewerSession {
         if (!file) return;
         if (this.options.rememberCandidates) this.options.rememberCandidates(file);
         this.showCandidates(file);
-      } else if (msg.type === 'clearCandidates') { if (this.options.rememberCandidates) this.options.rememberCandidates(null); }
+      } else if (msg.type === 'clearCandidates') { this.candidatesPath = null; if (this.options.rememberCandidates) this.options.rememberCandidates(null); }
+      else if (msg.type === 'score') this.scoreCandidates(msg.threshold);
       else if (this.options.handlers[msg.type]) await this.options.handlers[msg.type](msg);
     } catch (e) {
       this.post({ type: 'error', message: e.message });
@@ -316,6 +343,7 @@ class ViewerSession {
     for (const ch of [this.channel, this.overviewChannel, this.persistChannel]) this.pool.cancel(ch);
     this.post({ type: 'reload', info: info(this.getDesc(), this.options.fileName) });
     if (this.compare) this.postCompare(); // the overlap may have changed
+    this.postTruth();
   }
 
   /** The recording changed on disk but can no longer be read (deleted, half written, broken metadata). */
@@ -437,14 +465,15 @@ function viewerHtml(uri, csp, nonce) {
         <div class="row"><button id="selzoom">Zoom</button><button id="selplay">Play</button><button id="seltd" title="Power, I/Q and constellation of the box (T)">Time / IQ</button><button id="sellabel" title="Name this frequency span as a band label (L)">Label…</button></div>
         <div class="row"><select id="listenmode" title="Demodulation for Listen"><option value="fm">FM</option><option value="am">AM</option><option value="usb">USB</option><option value="lsb">LSB</option></select><button id="sellisten" title="Demodulate the box and play it, from the playhead if it is inside the box (A)">Listen</button><span id="listennote"></span></div>
         <div class="row" id="labelrow" hidden><input id="labeltext" type="text" placeholder="band name" maxlength="40"><button id="labelok">Add</button></div>
-        <div class="row"><button id="selextract" class="primary" title="Extract the box to a narrowband SigMF file (X)">Extract…</button><button id="seltool" title="Run an external tool (rftoolbench.tools) on the box (E)">Run tool…</button><button id="selcopy" title="Copy the box as a candidates-file entry (JSON)">Copy candidate</button><select id="selcode" title="Copy code that loads exactly the box's samples, scaled as shown here, with the box centre mixed to 0 Hz (C)"><option value="">Copy as code…</option><option value="python">Python / NumPy</option><option value="c">C</option><option value="matlab">MATLAB / Octave</option></select><button id="selclear" title="Clear selection (Esc)">✕</button></div>
+        <div class="row"><button id="selextract" class="primary" title="Extract the box to a narrowband SigMF file (X)">Extract…</button><button id="seltool" title="Run an external tool (rftoolbench.tools) on the box (E)">Run tool…</button><button id="selcopy" title="Copy the box as a candidates-file entry (JSON)">Copy candidate</button><button id="seltruth" title="Label the box as ground truth (for scoring a detector's candidates): a SigMF annotation, or the recording's truth file">Add to truth</button><select id="selcode" title="Copy code that loads exactly the box's samples, scaled as shown here, with the box centre mixed to 0 Hz (C)"><option value="">Copy as code…</option><option value="python">Python / NumPy</option><option value="c">C</option><option value="matlab">MATLAB / Octave</option></select><button id="selclear" title="Clear selection (Esc)">✕</button></div>
       </div>
       <div id="eventpanel" hidden>
         <div class="head"><span id="eventtitle">New energy</span><label><input id="eventshow" type="checkbox" checked> boxes</label><button id="eventclose" title="Hide the list (the boxes stay)">✕</button></div>
         <table id="eventtable"></table>
       </div>
       <div id="candpanel" hidden>
-        <div class="head"><span id="candtitle">Candidates</span><select id="candfilter" title="Show only candidates with this label" hidden></select><label><input id="candshow" type="checkbox" checked> boxes</label><label title="Write each box's id on the waterfall"><input id="candids" type="checkbox" checked> ids</label><button id="candextract" title="Extract every listed candidate (the current filter) to SigMF files in one folder">Extract all…</button><button id="candreload" title="Load another file">Load…</button><button id="candclear" title="Remove the candidates from this recording">Clear</button><button id="candclose" title="Hide the list (the boxes stay)">✕</button></div>
+        <div class="head"><span id="candtitle">Candidates</span><select id="candfilter" title="Show only candidates with this label" hidden></select><label><input id="candshow" type="checkbox" checked> boxes</label><label title="Write each box's id on the waterfall"><input id="candids" type="checkbox" checked> ids</label><label title="How much a candidate and a truth box must overlap to match: intersection over union of the two time-frequency boxes">IoU ≥ <input id="candiou" type="number" min="0.01" max="1" step="0.05" value="0.5"></label><button id="candscore" title="Score these candidates against the recording's ground truth (its truth file, else its SigMF annotations): hits green, false alarms red, misses dashed orange">Score</button><button id="candsavescore" title="Save the score as JSON" disabled>Save score…</button><button id="candextract" title="Extract every listed candidate (the current filter) to SigMF files in one folder">Extract all…</button><button id="candreload" title="Load another file">Load…</button><button id="candclear" title="Remove the candidates from this recording">Clear</button><button id="candclose" title="Hide the list (the boxes stay)">✕</button></div>
+        <div id="candscoreline" hidden></div>
         <div id="candnotes"></div>
         <table id="candtable"></table>
       </div>

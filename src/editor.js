@@ -26,6 +26,7 @@ const extract = require('./extract');
 const tools = require('./tools');
 const candidates = require('./candidates');
 const compare = require('./compare');
+const score = require('./score');
 
 const candidatesKey = (dataPath) => `rftoolbench.candidates:${dataPath}`;
 const viewKey = (dataPath) => `rftoolbench.view:${dataPath}`;
@@ -315,6 +316,8 @@ class IqEditorProvider {
         compareOffset: (msg) => this.compareMessage(document, msg),
         linkCursor: (msg) => this.compareMessage(document, msg),
         linkView: (msg) => this.compareMessage(document, msg),
+        addTruth: (msg) => this.addTruth(document, msg),
+        saveScore: () => this.saveScore(document, session),
       },
     });
     document.sessions.add(session);
@@ -623,6 +626,51 @@ class IqEditorProvider {
     document.desc = desc;
     if (document.watcher) document.watcher.setPaths(watchedPaths(desc));
     for (const s of document.sessions) s.reload();
+  }
+
+  // ---------------------------------------------------------------- ground truth
+
+  /** Adds the webview's boxes ({t0, t1, f0, f1 (absolute Hz), label?}) to the recording's ground truth: a SigMF annotation in its
+   *  .sigmf-meta (only text is inserted: the rest of the file stays as it was), or its truth file. The choice is asked once per
+   *  recording; a recording with a truth file, or without SigMF metadata, always uses the file (which scoring reads first). */
+  async addTruth(document, msg) {
+    const desc = document.desc, boxes = (msg.boxes || []).filter((b) => b && b.t1 > b.t0 && b.f1 > b.f0);
+    if (!boxes.length) return;
+    const file = score.truthPath(desc), key = `rftoolbench.truthDest:${desc.dataPath}`;
+    let dest = 'file';
+    if (desc.metaPath && /\.sigmf-meta$/i.test(desc.metaPath) && !fs.existsSync(file)) {
+      dest = this.context.workspaceState.get(key);
+      if (!dest) {
+        const pick = await vscode.window.showQuickPick([
+          { label: `Into ${path.basename(desc.metaPath)}`, description: 'as SigMF annotations (only adds to the file)', dest: 'sigmf' },
+          { label: `Into ${path.basename(file)}`, description: 'a truth file beside it, leaving the recording as it is', dest: 'file' },
+        ], { title: 'Where should ground-truth labels go? (asked once for this recording)' });
+        if (!pick) return;
+        dest = pick.dest;
+        await this.context.workspaceState.update(key, dest);
+      }
+    }
+    try {
+      if (dest === 'sigmf') {
+        score.appendAnnotations(desc.metaPath, boxes, { sampleRate: desc.sampleRate });
+        if (document.watcher) document.watcher.mute(); // shown by the reload below
+        this.reloadDocument(document);
+      } else {
+        score.appendTruthFile(file, boxes, path.basename(desc.dataPath));
+        for (const s of document.sessions) s.postTruth();
+      }
+    } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: could not add the label: ${e.message}`); return; }
+    vscode.window.setStatusBarMessage(`RF Toolbench: ${boxes.length === 1 ? 'label' : `${boxes.length} labels`} added to ${path.basename(dest === 'sigmf' ? desc.metaPath : file)}`, 4000);
+  }
+
+  /** Saves the session's last score (score.js) as JSON, for CI or a report. */
+  async saveScore(document, session) {
+    if (!session.lastScore) { vscode.window.showErrorMessage('RF Toolbench: score the candidates first.'); return; }
+    const stem = (document.desc.metaPath || document.desc.dataPath).replace(/\.sigmf-(meta|data)$/i, '').replace(/\.[^.\\/]+$/, '');
+    const target = await vscode.window.showSaveDialog({ title: 'Save the score', defaultUri: vscode.Uri.file(`${stem}.score.json`), filters: { JSON: ['json'] } });
+    if (!target) return;
+    fs.writeFileSync(target.fsPath, `${JSON.stringify(session.lastScore, null, 2)}\n`);
+    vscode.window.setStatusBarMessage(`RF Toolbench: score saved to ${path.basename(target.fsPath)}`, 4000);
   }
 
   async editMetadata(document = this.active) {

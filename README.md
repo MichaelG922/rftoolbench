@@ -445,6 +445,35 @@ rftoolbench measure raw.bin --datatype ci16_le --sample-rate 2.4M --center 100M
 - **Metadata:** `--sample-rate`, `--center`, `--datatype` and `--member` give what a file lacks, as in the dev server. Notes
   on the file (several channels, a short file) go to stderr.
 
+## Scoring a detector
+
+Measure how good a detector is on a capture: label the ground truth once, load the detector's output as a candidates file,
+and score it.
+
+- **Ground truth:**
+  - Draw a box and click **Add to truth** (selection panel).
+  - For a SigMF recording you choose once where labels go:
+    - **into its `.sigmf-meta` as annotations:** text is only inserted, so everything else in the file stays byte for byte as
+      it was;
+    - **or a truth file beside it,** `<recording>.truth.json`. A truth file is a candidates file, so a script can write one
+      too.
+  - Other recordings use the truth file.
+  - Scoring reads the truth file if there is one, else the recording's SigMF annotations that are boxes (with a sample
+    count and both frequency edges). Recordings from **Generate Test Signal** come with their truth this way.
+- **Score** (in the candidates panel) matches the candidates to the truth.
+  - **Matching:** a candidate matches a truth box when they overlap by at least **IoU ≥** the threshold (default 0.5). IoU
+    is the intersection over union of the two time-frequency boxes, and an overlap equal to the threshold matches.
+  - **One to one:** the best overlap is taken first, so each box counts once.
+  - **On the waterfall:** hits are drawn in green, false alarms in red, and missed truth boxes dashed in orange.
+  - **The summary line:** hits, misses, false alarms, precision, recall, F1, and the rms start-time and centre-frequency
+    errors of the hits.
+  - **Save score…** writes everything as JSON: each match with its IoU and its start, end, centre and bandwidth errors, plus
+    the lists of misses and false alarms.
+- **In CI:**
+  - Run `rftoolbench score capture.sigmf-meta --candidates detector_out.json [--truth truth.json] [--threshold 0.5]
+    [--min-precision 0.9] [--min-recall 0.8]`.
+  - It prints the same JSON, and exits with 3 when the score is below a minimum.
+
 ## How it works
 
 ```
@@ -489,6 +518,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `filter` | filter taps parsed from Python, NumPy, C, C++, MATLAB and plain lists (and `.npy`); the response of a moving average and of windowed-sinc low-passes against closed forms and the exact response (within 0.1 dB); complex taps; the panel and overlay through the `vscode` stand-in |
 | `compare` | an extraction (decimated, shifted) lines up with its source: the tone at the same absolute frequency and level, the burst at the same time; alignment by extraction, start times (sub-millisecond) or by hand; recordings that do not overlap; the command, linked playhead and zoom, offset, stopping |
 | `synth` | test signals: each type's SNR, centre and symbol rate measured back from the file (the symbol rate by Time / IQ's estimator, within 1 %), the annotations, byte-identical repeats, recipe checking, the command and the CLI |
+| `score` | matching at the IoU threshold exactly (constructed overlaps), one to one, totals that add up (also over random boxes); labels inserted into `.sigmf-meta` files of several layouts leaving every other byte; truth files; Score in the session; Add to truth and Save score in the editor; `rftoolbench score` and its exit code |
 | `cli` | `render` gives byte-identical PNGs with signals in the right place; `measure` equals the viewer's numbers (through the worker pool) and stored values within tolerances; errors and exit codes |
 | `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |

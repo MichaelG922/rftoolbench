@@ -88,6 +88,9 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 1px s
 #candpanel .head { display: flex; gap: 8px; align-items: center; margin-bottom: 2px; position: sticky; top: 0; background: rgba(10, 10, 20, 0.95); }
 #candpanel .head span { flex: 1; color: #4dd8ff; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #candpanel button, #candpanel select { font-size: 10px; padding: 0 4px; }
+#candpanel #candiou { width: 4em; font-size: 10px; }
+#candscoreline { font-size: 11px; margin: 2px 0; color: #ddd; }
+#candscoreline .hit { color: #3ddc84; } #candscoreline .fa { color: #ff5c5c; } #candscoreline .miss { color: #ffa53d; }
 #candnotes { color: #ffb86b; margin-bottom: 2px; }
 #candtable { border-collapse: collapse; width: 100%; }
 #candtable th { text-align: left; color: var(--axis-fg); font-weight: normal; padding: 0 5px; }
