@@ -299,14 +299,18 @@ page cache).
   - **Selected text:** select them in any editor and right-click. Accepted forms:
     - a Python list or `np.array([...])`, or a NumPy repr;
     - a C / C++ initialiser (`{...}`, `{{re, im}, ...}` pairs, `std::complex<float>(1, 2)`, `CMPLXF(1, 2)`, `1.0f + 2.0f*I`);
-    - a MATLAB vector (`[a b c]`, `...` continuations);
-    - a plain list, one per line or comma-separated.
+    - a MATLAB vector (`[a b c]`, `...` continuations), or MATLAB's console output;
+    - a plain list, one per line or comma-separated; a table with a header line, with columns `value`, `index, value` or
+      `re, im`;
+    - a Xilinx `.coe` (`radix` 10 or 16).
+  - **Several arrays:** when the text holds more than one array (`lfilter(b, a, x)`, a header with two filters), select the
+    one you mean: the command will not guess. Arithmetic such as `1 - 2` is refused rather than guessed at.
   - **Complex values:** written as `1+2j`, `1+2i` or `complex(1, 2)`.
   - **A file:** right-click a `.npy`, `.npz`, `.txt`, `.csv`, `.taps`, `.fir` or `.coe` in the explorer.
   - **Pasted:** with nothing selected, the active document is used if it is just a list of taps; otherwise you are asked to
     paste them.
-- **Sample rate:** the frequency axis is at the open recording's rate, or the last rate you typed in the panel (SI suffixes,
-  `1` for cycles / sample).
+- **Sample rate:** the frequency axis is at the open recording's rate; with none open, the last rate you typed in the panel
+  (SI suffixes, `1` for cycles / sample).
 - **The plot:**
   - real taps are plotted from 0 to fs/2; complex taps from -fs/2 to fs/2, so an asymmetric response shows both sides;
   - magnitude is relative to the peak, in dB or linear;
@@ -316,11 +320,13 @@ page cache).
   - the -3 dB edges of the passband around the peak;
   - on each side, the stopband: its attenuation (the peak over the highest lobe beyond the first null) and its edge (where the
     response first falls to that lobe's level);
+  - for a band-stop, the notch: its depth and its -3 dB edges;
   - whether the filter is linear phase, and its delay.
+- **Passband ripple:** dips deeper than 3 dB count as part of the passband if the response comes back up before falling 20 dB.
 - **Values:** edges and lobes are refined on the exact response, not just read off the plotted grid, so they are accurate to
   well under 0.1 dB.
 - **Overlay on a recording:** with a recording open, *Overlay on* draws the response (at that recording's rate) on its
-  spectrum, centred on the frequency you give, with 0 dB at the top of the plot. This shows what the filter would keep.
+  spectrum, centred on the frequency you give (negative allowed), with 0 dB at the top of the plot. This shows what the filter would keep.
   Click the green *filter* chip in the viewer to remove it.
 
 ## How it works

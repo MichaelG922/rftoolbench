@@ -8,83 +8,138 @@ const MAX_TAPS = 1 << 18;
 
 // ---------------------------------------------------------------- parsing
 
-/** Removes comments: Python / shell #, C // and block comments, MATLAB % (never inside a number). */
+/** Removes comments: C // and block comments, Python / shell #, MATLAB % (at a line start or after white space or ;, so
+ *  "10%" is not one), and .coe ; comments (lines that start with ;). */
 function stripComments(text) {
-  return text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(\/\/|#|%).*$/gm, ' ');
+  return text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/.*$/gm, ' ').replace(/#.*$/gm, ' ')
+    .replace(/(^|[\s;])%.*$/gm, '$1').replace(/^\s*;.*$/gm, ' ');
 }
 
-/** The [...] or {...} group (outermost) holding the most text, or null. */
-function largestGroup(text) {
-  let best = null;
-  for (let i = 0; i < text.length; i++) {
-    const open = text[i];
-    if (open !== '[' && open !== '{') continue;
-    let depth = 0, j = i;
-    for (; j < text.length; j++) {
-      if (text[j] === '[' || text[j] === '{') depth++;
-      else if (text[j] === ']' || text[j] === '}') { depth--; if (depth === 0) break; }
+/** The top-level [...] / {...} groups (or, with none, (...) groups) of `text`: [{open, inner}]. */
+function groups(text) {
+  const out = [];
+  for (const [o, c] of [['[{', ']}'], ['(', ')']]) {
+    for (let i = 0; i < text.length; i++) {
+      if (!o.includes(text[i])) continue;
+      let depth = 0, j = i;
+      for (; j < text.length; j++) {
+        if (o.includes(text[j])) depth++;
+        else if (c.includes(text[j])) { depth--; if (depth === 0) break; }
+      }
+      if (j >= text.length) throw new Error(`unbalanced "${text[i]}"`);
+      out.push({ open: text[i], inner: text.slice(i + 1, j) });
+      i = j;
     }
-    if (j >= text.length) throw new Error(`unbalanced "${open}"`);
-    const inner = text.slice(i + 1, j);
-    if (!best || inner.length > best.length) best = inner;
-    i = j;
+    if (out.length) return out;
   }
-  return best;
+  return out;
 }
 
-const NUM = String.raw`(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFlL]?`;
+const NUM = String.raw`(?:0[xX][0-9a-fA-F]+|\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFlL]?`;
 const IMAG = String.raw`${NUM}\s*(?:\*\s*)?[jJiI](?![A-Za-z0-9_])`;
-const ELEMENT = new RegExp(String.raw`([+-]?)\s*(?:(${IMAG})|(${NUM})(?:\s*([+-])\s*(${IMAG}))?)`, 'y');
-const num = (s) => Number(s.replace(/[fFlL]$/, '').replace(/\s*(?:\*\s*)?[jJiI]$/, '').replace(/[fFlL]$/, ''));
+const ELEMENT = new RegExp(String.raw`([+-]?)(\s*)(?:(${IMAG})|(${NUM})(?:(\s*)([+-])(\s*)(${IMAG}))?)`, 'y');
+const num = (s) => {
+  s = s.replace(/\s*(?:\*\s*)?[jJiI]$/, '');
+  if (/^0[xX]/.test(s)) return parseInt(s, 16);
+  return Number(s.replace(/[fFlL]$/, ''));
+};
 
-/** The numbers in a flat list (separated by commas, semicolons or white space): [re[], im[] | null]. */
+/** The numbers in a flat list (separated by commas, semicolons or white space): [re[], im[] | null]. Refuses arithmetic
+ *  ("1 - 2") rather than guess at it; in a space-separated list "1 -2i" is two elements, as in MATLAB. */
 function parseList(body) {
   const re = [], im = [];
-  let complex = false, i = 0;
-  const skip = () => { while (i < body.length && /[\s,;()]/.test(body[i])) i++; };
-  for (skip(); i < body.length; skip()) {
+  let complex = false, i = 0, separated = true;
+  const skip = () => {
+    separated = false;
+    while (i < body.length && /[\s,;()]/.test(body[i])) { if (/[,;\n]/.test(body[i])) separated = true; i++; }
+  };
+  const bad = () => {
+    const near = body.slice(i, i + 24).replace(/\s+/g, ' ');
+    if (/^[+-]?\s*(nan|inf)/i.test(near)) return new Error(`the taps hold ${near.split(/[\s,;]/)[0]}`);
+    return new Error(`not a number: "${near}${body.length > i + 24 ? '…' : ''}"`);
+  };
+  for (skip(), separated = true; i < body.length; skip()) {
     ELEMENT.lastIndex = i;
-    const m = ELEMENT.exec(body);
-    if (!m || !m[0].trim() || (i + m[0].length < body.length && !/[\s,;()]/.test(body[i + m[0].length]))) {
-      const near = body.slice(i, i + 24).replace(/\s+/g, ' ');
-      if (/^[+-]?(nan|inf)/i.test(near)) throw new Error(`the taps hold ${near.split(/[\s,;]/)[0]}`);
-      throw new Error(`not a number: "${near}${body.length > i + 24 ? '…' : ''}"`);
-    }
+    let m = ELEMENT.exec(body);
+    if (!m || !m[0].trim()) throw bad();
+    // "1 -2i" (space before the sign, none after) in a space-separated list: two elements
+    if (m[6] && m[5] && !m[7]) { ELEMENT.lastIndex = i; m = new RegExp(String.raw`([+-]?)(\s*)(${NUM})`, 'y'); m.lastIndex = i; m = m.exec(body); m = [m[0], m[1], m[2], undefined, m[3]]; }
+    const end = i + m[0].length;
+    if (end < body.length && !/[\s,;()]/.test(body[end])) throw bad();
+    if (m[1] && m[2] && re.length && !separated) throw new Error(`arithmetic in the taps ("${body.slice(i, end).trim()}"): give the values`);
     const sign = m[1] === '-' ? -1 : 1;
-    if (m[2]) { re.push(0); im.push(sign * num(m[2])); complex = true; }
+    if (m[3]) { re.push(0); im.push(sign * num(m[3])); complex = true; }
     else {
-      re.push(sign * num(m[3]));
-      if (m[5]) { im.push((m[4] === '-' ? -1 : 1) * num(m[5])); complex = true; } else im.push(0);
+      re.push(sign * num(m[4]));
+      if (m[8]) { im.push((m[6] === '-' ? -1 : 1) * num(m[8])); complex = true; } else im.push(0);
     }
-    i += m[0].length;
+    i = end;
   }
   return [re, complex ? im : null];
 }
 
-/** Taps from source text: a Python list or np.array([...]), a C / C++ initialiser ({...}, also {{re, im}, ...} pairs),
- *  a MATLAB vector ([a b c] or [a; b]), or a plain list (one per line, CSV...). Complex values as 1+2j, 1+2i, 1.0f + 2.0f*I,
- *  complex(1, 2), CMPLXF(1, 2), std::complex<float>(1, 2) or {re, im} pairs. -> {re: Float64Array, im: Float64Array | null}. */
+/** Lines of numbers (CSV, a column): one column of taps; two columns of re, im (or index, value when the first column
+ *  counts 0, 1, 2...). A header line is skipped. -> [re, im] or null when it is not a table. */
+function parseTable(text) {
+  let lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  if (!/\d/.test(lines[0]) || /^[A-Za-z_"']/.test(lines[0])) lines = lines.slice(1); // a header
+  const rows = lines.map((l) => l.split(/\s*[,;\t]\s*|\s+/).filter(Boolean));
+  const width = rows[0].length;
+  if (!rows.every((r) => r.length === width)) return null;
+  if (width === 1) return [rows.map((r) => { const [v, i] = parseList(r[0]); if (v.length !== 1) throw new Error(`not a number: "${r[0]}"`); return i ? [v[0], i[0]] : v[0]; }).map((v) => (Array.isArray(v) ? v[0] : v)), null];
+  if (width > 2) throw new Error(`${width} columns: give one column of taps, or two (re, im)`);
+  const cols = [0, 1].map((k) => rows.map((r) => { const [v, i] = parseList(r[k]); if (v.length !== 1 || i) throw new Error(`not a number: "${r[k]}"`); return v[0]; }));
+  if (cols[0].every((v, k) => v === k)) return [cols[1], null];
+  return [cols[0], cols[1]];
+}
+
+/** Taps from source text: a Python list, tuple or np.array([...]), a C / C++ initialiser ({...}, also {{re, im}, ...} pairs),
+ *  a MATLAB vector ([a b c] or [a; b]), a Xilinx .coe, or a plain list (one per line, CSV...). Complex values as 1+2j, 1+2i,
+ *  1.0f + 2.0f*I, complex(1, 2), CMPLXF(1, 2), std::complex<float>(1, 2) or {re, im} pairs. Several arrays in the text are
+ *  refused (select the one you mean). -> {re: Float64Array, im: Float64Array | null}. */
 function parseTaps(text) {
-  let t = stripComments(String(text));
+  let t = stripComments(String(text)).replace(/[−‒–]/g, '-');
+  const coe = /coefficient_vector\s*=\s*([^;]*)/i.exec(t);
+  if (coe) {
+    const radix = +((/radix\s*=\s*(\d+)/i.exec(t) || [])[1] || 10);
+    if (radix !== 10 && radix !== 16) throw new Error(`.coe radix ${radix}: only 10 and 16`);
+    const vals = coe[1].split(/[\s,]+/).filter(Boolean).map((v) => {
+      const x = radix === 16 ? parseInt(v, 16) : Number(v);
+      if (!Number.isFinite(x) || (radix === 16 && !/^[0-9a-f]+$/i.test(v))) throw new Error(`not a number: "${v}"`);
+      return x;
+    });
+    return finish(vals, null);
+  }
+  t = t.replace(/^\s*(?:Columns? \d+.*|\w+\s*=\s*)$/gm, ' ') // MATLAB console output
+    .replace(/(?:np|numpy)\.(?:float|int|uint|complex)\d*\(\s*([^()]*?)\s*\)/g, ' $1 ') // NumPy 2 scalar reprs
+    .replace(/\(\s*(?:const\s+)?(?:float|double|int|short|long|int\d+_t|uint\d+_t)\s*\)/g, ' '); // C casts
   // constructor forms -> a+bj
   t = t.replace(/(?:std::)?complex\s*(?:<\s*\w+\s*>)?\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)|CMPLX[FL]?\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)/g,
     (all, a, b, c, d) => {
-      const [x, y] = [a ?? c, b ?? d].map((s) => s.replace(/[fFlL]$/, ''));
-      return ` (${x}${/^[+-]/.test(y.trim()) ? '' : '+'}${y.trim()}j) `;
-    });
-  let body = largestGroup(t);
-  if (body === null) body = t;
-  else {
-    // pairs: every inner group exactly two numbers -> complex
+      const [x, y] = [a ?? c, b ?? d].map((v) => v.replace(/[fFlL]$/, ''));
+      return ` [${x}${/^[+-]/.test(y.trim()) ? '' : '+'}${y.trim()}j] `;
+    }).replace(/\[([^[\]{}()]*j)\]/g, ' $1 ');
+  const all = groups(t), found = all.filter((g) => /\d/.test(g.inner));
+  if (all.length && !found.length) throw new Error('no taps found');
+  let body;
+  if (!found.length) {
+    const table = parseTable(t);
+    if (table) return finish(...table);
+    body = t;
+  } else {
+    // the arrays among the groups: those with at least two values ([31] in "h[31] = {...}" is a size, not taps)
+    const arrays = found.filter((g) => { try { return count(g.inner) >= 2; } catch { return true; } });
+    if (arrays.length > 1) throw new Error(`${arrays.length} arrays here: select the one you mean`);
+    body = (arrays[0] || found.sort((a, b) => b.inner.length - a.inner.length)[0]).inner;
     const inner = [...body.matchAll(/[[{]([^[\]{}]*)[\]}]/g)];
     if (inner.length) {
       const rest = body.replace(/[[{][^[\]{}]*[\]}]/g, '').replace(/[\s,;]/g, '');
       if (rest) throw new Error('mixed nesting in the taps');
-      const pairs = inner.map((g) => parseList(g[1]));
-      if (pairs.every(([r, i]) => r.length === 2 && !i)) {
-        return finish(pairs.map(([r]) => r[0]), pairs.map(([r]) => r[1]));
-      }
-      if (pairs.every(([r]) => r.length === 1)) body = inner.map((g) => g[1]).join(','); // [[a], [b]]: a column
+      const rows = inner.map((g) => parseList(g[1]));
+      if (rows.length === 1) body = inner[0][1]; // [[a, b, c]]: one row
+      else if (rows.every(([r, i]) => r.length === 2 && !i)) return finish(rows.map(([r]) => r[0]), rows.map(([r]) => r[1])); // {re, im} pairs
+      else if (rows.every(([r]) => r.length === 1)) body = inner.map((g) => g[1]).join(','); // [[a], [b]]: a column
       else throw new Error('a 2-D array of taps: give one row, or {re, im} pairs');
     }
   }
@@ -93,15 +148,22 @@ function parseTaps(text) {
   return finish(re, im);
 }
 
+/** How many values a group holds (nested groups count as one each). */
+function count(inner) {
+  const flat = inner.replace(/[[{][^[\]{}]*[\]}]/g, ' 0 ');
+  return parseList(flat.replace(/\.\.\.\s*$/gm, ' '))[0].length;
+}
+
 function finish(re, im) {
   if (!re.length) throw new Error('no taps found');
   if (re.length > MAX_TAPS) throw new Error(`${re.length} taps: at most ${MAX_TAPS}`);
   if (![...re, ...(im || [])].every(Number.isFinite)) throw new Error('the taps hold a value that is not finite');
+  if (![...re, ...(im || [])].some((v) => v !== 0)) throw new Error('the taps are all zero');
   const complex = im && im.some((v) => v !== 0);
   return { re: Float64Array.from(re), im: complex ? Float64Array.from(im) : null };
 }
 
-/** Taps from a file: .npy / .npz (an array, real or complex), else text (parseTaps). */
+/** Taps from a file: .npy / .npz (an array, real or complex; integers as stored), else text (parseTaps). */
 function readTaps(filePath) {
   const fs = require('fs'), path = require('path');
   const ext = path.extname(filePath).toLowerCase();
@@ -112,11 +174,12 @@ function readTaps(filePath) {
     if (desc.sampleCount > MAX_TAPS) throw new Error(`${desc.sampleCount} taps: at most ${MAX_TAPS}`);
     const reader = new SampleReader(desc);
     try {
-      const iq = reader.read(0, desc.sampleCount);
+      const iq = reader.read(0, desc.sampleCount), dt = desc.datatype;
+      // the reader maps integers to ±1 (unsigned ones around their midpoint): undo that, taps are the stored values
+      const raw = (v) => (dt.comp[0] === 'f' ? v : v * dt.scale + (dt.offset || 0));
       const re = [], im = [];
-      for (let k = 0; k < desc.sampleCount; k++) { re.push(iq[2 * k]); im.push(iq[2 * k + 1]); }
-      // a real array reads as re + 0j; integers were scaled to ±1 by the reader, which a filter does not mind (gain is shown relative)
-      return finish(re, desc.datatype.complex ? im : null);
+      for (let k = 0; k < desc.sampleCount; k++) { re.push(raw(iq[2 * k])); im.push(dt.complex ? raw(iq[2 * k + 1]) : 0); }
+      return finish(re, dt.complex ? im : null);
     } finally { reader.close(); }
   }
   return parseTaps(fs.readFileSync(filePath, 'utf8'));
@@ -128,15 +191,27 @@ const nextPow2 = (n) => 2 ** Math.ceil(Math.log2(Math.max(2, n)));
 
 /** H(f) at one frequency (Hz) by direct sum: [re, im]. */
 function dtft(taps, f, fs) {
-  const w = -2 * Math.PI * f / fs;
+  const w = -2 * Math.PI * f / fs, k = 1 / scaleOf(taps);
   let r = 0, i = 0;
   for (let n = 0; n < taps.re.length; n++) {
-    const c = Math.cos(w * n), s = Math.sin(w * n), a = taps.re[n], b = taps.im ? taps.im[n] : 0;
+    const c = Math.cos(w * n), s = Math.sin(w * n), a = taps.re[n] * k, b = taps.im ? taps.im[n] * k : 0;
     r += a * c - b * s; i += a * s + b * c;
   }
-  return [r, i];
+  return [r, i]; // of the taps over scaleOf(taps)
 }
-const dbAt = (taps, f, fs) => { const [r, i] = dtft(taps, f, fs); return 10 * Math.log10(r * r + i * i + 1e-300); };
+// worked on taps scaled to a largest of 1, so that tiny and huge gains neither underflow nor overflow; the dB put back
+const scales = new WeakMap();
+function scaleOf(taps) {
+  let k = scales.get(taps);
+  if (k === undefined) {
+    k = 0;
+    for (let n = 0; n < taps.re.length; n++) k = Math.max(k, Math.abs(taps.re[n]), taps.im ? Math.abs(taps.im[n]) : 0);
+    k = k || 1;
+    scales.set(taps, k);
+  }
+  return k;
+}
+const dbAt = (taps, f, fs) => { const [r, i] = dtft(taps, f, fs); return 10 * Math.log10(r * r + i * i + 1e-300) + 20 * Math.log10(scaleOf(taps)); };
 
 /** The response on a grid of `points` (default: 8 per tap, at least 4096): real taps 0..fs/2, complex -fs/2..fs/2.
  *  -> {freq, magDb, phase (unwrapped, rad), groupDelay (samples; NaN where |H| is 40 dB under the peak), complex, fs}. */
@@ -144,10 +219,11 @@ function response(taps, fs = 1, points = 0) {
   const L = taps.re.length, complex = !!taps.im;
   const N = Math.min(1 << 20, nextPow2(Math.max(points || 0, 4096, 8 * L) * (complex ? 1 : 2)));
   const re = new Float64Array(N), im = new Float64Array(N), nr = new Float64Array(N), ni = new Float64Array(N);
+  const g = 1 / scaleOf(taps), gainDb = 20 * Math.log10(scaleOf(taps));
   for (let n = 0; n < L; n++) {
-    const k = n % N; // (never wraps: N >= 8L)
-    re[k] += taps.re[n]; im[k] += complex ? taps.im[n] : 0;
-    nr[k] += n * taps.re[n]; ni[k] += n * (complex ? taps.im[n] : 0);
+    const k = n % N; // (wraps only past 2^20 points, i.e. for 2^17+ complex taps)
+    const a = taps.re[n] * g, b = complex ? taps.im[n] * g : 0;
+    re[k] += a; im[k] += b; nr[k] += n * a; ni[k] += n * b;
   }
   fft(re, im); fft(nr, ni);
   const bins = complex ? N : N / 2 + 1, at = (j) => (complex ? (j + N / 2) % N : j);
@@ -156,7 +232,7 @@ function response(taps, fs = 1, points = 0) {
   for (let j = 0; j < bins; j++) {
     const k = at(j), p = re[k] * re[k] + im[k] * im[k];
     freq[j] = (complex ? j - N / 2 : j) * fs / N;
-    magDb[j] = 10 * Math.log10(p + 1e-300);
+    magDb[j] = 10 * Math.log10(p + 1e-300) + gainDb;
     if (magDb[j] > peak) peak = magDb[j];
     phase[j] = Math.atan2(im[k], re[k]);
     // group delay = Re{ FFT(n h) / FFT(h) }
@@ -181,6 +257,18 @@ function crossing(taps, fs, fa, fb, level) {
   return (fa + fb) / 2;
 }
 
+/** The smallest |H| in [a, b]: {f, db}. */
+function minIn(taps, fs, a, b) {
+  const g = (Math.sqrt(5) - 1) / 2, f = (x) => -dbAt(taps, x, fs);
+  let c = b - g * (b - a), d = a + g * (b - a), fc = f(c), fd = f(d);
+  for (let k = 0; k < 80 && b - a > fs * 1e-12; k++) {
+    if (fc > fd) { b = d; d = c; fd = fc; c = b - g * (b - a); fc = f(c); }
+    else { a = c; c = d; fc = fd; d = a + g * (b - a); fd = f(d); }
+  }
+  const x = (a + b) / 2;
+  return { f: x, db: dbAt(taps, x, fs) };
+}
+
 /** Golden-section search for the largest |H| in [a, b]: {f, db}. */
 function maxIn(taps, fs, a, b) {
   const g = (Math.sqrt(5) - 1) / 2;
@@ -202,52 +290,73 @@ function measure(taps, resp) {
   for (let j = 1; j < n; j++) if (magDb[j] > magDb[pk]) pk = j;
   const peak = maxIn(taps, fs, freq[Math.max(0, pk - 1)], freq[Math.min(n - 1, pk + 1)]);
   const level3 = peak.db - 3.0103;
+  const deep = peak.db - 20, inside = (j) => j >= 0 && j < n;
   const side = (dir) => {
+    // the passband: everything above -3 dB around the peak, across ripple dips that come back up before falling 20 dB
     let j = pk;
-    while (j + dir >= 0 && j + dir < n && magDb[j + dir] > level3) j += dir;
-    if (j + dir < 0 || j + dir >= n) return { edge3: null, stop: null };
+    for (;;) {
+      while (inside(j + dir) && magDb[j + dir] > level3) j += dir;
+      if (!inside(j + dir)) return { edge3: null, stop: null, notch: null };
+      let k = j + dir;
+      while (inside(k) && magDb[k] <= level3 && magDb[k] > deep) k += dir;
+      if (inside(k) && magDb[k] > level3) { j = k; continue; }
+      break;
+    }
     const edge3 = crossing(taps, fs, freq[j], freq[j + dir], level3);
     // the first null past the edge; the stopband runs from there to the end of the axis
     let k = j + dir;
-    while (k + dir >= 0 && k + dir < n && magDb[k + dir] < magDb[k]) k += dir;
-    if (k + dir < 0 || k + dir >= n) return { edge3, stop: null }; // falls all the way to the end: no lobes to measure
+    while (inside(k + dir) && magDb[k + dir] < magDb[k]) k += dir;
+    if (!inside(k + dir)) return { edge3, stop: null, notch: null }; // falls all the way to the end: no lobes to measure
     let top = k;
-    for (let m = k; m >= 0 && m < n; m += dir) if (magDb[m] > magDb[top]) top = m;
+    for (let m = k; inside(m); m += dir) if (magDb[m] > magDb[top]) top = m;
     const lobe = maxIn(taps, fs, freq[Math.max(0, top - 1)], freq[Math.min(n - 1, top + 1)]);
     const level = Math.max(lobe.db, magDb[top]);
-    if (level >= level3) return { edge3, stop: null }; // another passband, not a stopband
+    if (level >= level3) {
+      // another passband beyond: a notch (band-stop) between the two
+      let r = k;
+      while (inside(r) && magDb[r] <= level3) r += dir;
+      let lowest = j + dir;
+      for (let m = j + dir; m !== r; m += dir) if (magDb[m] < magDb[lowest]) lowest = m;
+      const bottom = minIn(taps, fs, freq[Math.max(0, lowest - 1)], freq[Math.min(n - 1, lowest + 1)]);
+      const rise = crossing(taps, fs, freq[r], freq[r - dir], level3);
+      return { edge3, stop: null, notch: { f: bottom.f, depth: peak.db - Math.min(bottom.db, magDb[lowest]), edges3dB: dir > 0 ? [edge3, rise] : [rise, edge3] } };
+    }
     let e = j;
     while (magDb[e + dir] > level) e += dir;
     const edge = crossing(taps, fs, freq[e], freq[e + dir], level);
-    return { edge3, stop: { edge, level, attenuation: peak.db - level, lobe: lobe.f } };
+    return { edge3, stop: { edge, level, attenuation: peak.db - level, lobe: lobe.f }, notch: null };
   };
   const lo = side(-1), hi = side(1);
   const sym = isLinearPhase(taps);
   return {
     peak, dc: dbAt(taps, 0, fs), step,
-    edges3dB: [lo.edge3, hi.edge3], stopband: [lo.stop, hi.stop],
-    linearPhase: sym, delay: sym ? (taps.re.length - 1) / 2 : null,
+    edges3dB: [lo.edge3, hi.edge3], stopband: [lo.stop, hi.stop], notches: [lo.notch, hi.notch].filter(Boolean),
+    linearPhase: !!sym, delay: sym ? sym.delay : null,
   };
 }
 
-/** Constant group delay: h[n] = e^(j theta) conj(h[L-1-n]) for one theta (symmetric or antisymmetric real taps, and those
- *  shifted in frequency). */
+/** Constant group delay: after leading and trailing zero taps, h[n] = e^(j theta) conj(h[L-1-n]) for one theta (symmetric or
+ *  antisymmetric real taps, and those shifted in frequency; a pure delay too). -> {delay} (samples) or null. */
 function isLinearPhase(taps) {
-  const L = taps.re.length, im = taps.im || new Float64Array(L);
+  const N = taps.re.length, IM = taps.im || new Float64Array(N), nz = (n) => taps.re[n] !== 0 || IM[n] !== 0;
+  let a = 0, b = N - 1;
+  while (a < N && !nz(a)) a++;
+  while (b > a && !nz(b)) b--;
+  if (a >= N) return null;
+  const L = b - a + 1, re = (n) => taps.re[a + n], im = (n) => IM[a + n];
   let n0 = 0, big = 0;
-  for (let n = 0; n < L; n++) { const a = Math.hypot(taps.re[n], im[n]); if (a > big) { big = a; n0 = n; } }
-  if (!big) return false;
+  for (let n = 0; n < L; n++) { const v = Math.hypot(re(n), im(n)); if (v > big) { big = v; n0 = n; } }
   const tol = 1e-9 * big;
   // z = h[n0] / conj(h[m0])
-  const m0 = L - 1 - n0, cr = taps.re[m0], ci = -im[m0], d = cr * cr + ci * ci;
-  if (!d) return false;
-  const zr = (taps.re[n0] * cr + im[n0] * ci) / d, zi = (im[n0] * cr - taps.re[n0] * ci) / d;
-  if (Math.abs(Math.hypot(zr, zi) - 1) > 1e-9) return false;
+  const m0 = L - 1 - n0, cr = re(m0), ci = -im(m0), d = cr * cr + ci * ci;
+  if (!d) return null;
+  const zr = (re(n0) * cr + im(n0) * ci) / d, zi = (im(n0) * cr - re(n0) * ci) / d;
+  if (Math.abs(Math.hypot(zr, zi) - 1) > 1e-9) return null;
   for (let n = 0; n < L; n++) {
-    const m = L - 1 - n, br = taps.re[m], bi = -im[m];
-    if (Math.abs(taps.re[n] - (zr * br - zi * bi)) > tol || Math.abs(im[n] - (zr * bi + zi * br)) > tol) return false;
+    const m = L - 1 - n, br = re(m), bi = -im(m);
+    if (Math.abs(re(n) - (zr * br - zi * bi)) > tol || Math.abs(im(n) - (zr * bi + zi * br)) > tol) return null;
   }
-  return true;
+  return { delay: a + (L - 1) / 2 };
 }
 
 /** A windowed-sinc low-pass (for tests and examples): `count` taps, cutoff (Hz, -6 dB), window 'hamming' | 'blackman' | 'rect'. */

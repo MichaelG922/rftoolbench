@@ -1787,6 +1787,7 @@
     closeTimeDomain();
     mini.im = null;
     shrunk = null;
+    filterOverlay = null; // drawn for the old metadata
     refreshAnnotations();
     markers = (msg.marks && msg.marks.markers || []).map((m, i) => ({ id: i + 1, f: m.f }));
     nextMarker = markers.length + 1;
@@ -1833,6 +1834,7 @@
     info = msg.info;
     stopListening();
     reloadNote = { text: `reloaded ${new Date().toLocaleTimeString()}`, title: 'The file changed on disk and was read again (rftoolbench.autoReload)' };
+    if (old && (old.sampleRate !== info.sampleRate || old.centerFreq !== info.centerFreq)) filterOverlay = null; // drawn for the old metadata
     refreshAnnotations();
     renderInfo();
     if (info.missing.length) { $('status').textContent = `Reloaded: unknown ${info.missing.join(' and ')} (Metadata…)`; return; }

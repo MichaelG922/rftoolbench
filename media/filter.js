@@ -30,6 +30,7 @@
     if (Number.isFinite(m.dcDb)) add(`DC ${m.dcDb.toFixed(2)} dB`, 'gain at 0 Hz, relative to the peak');
     const [lo, hi] = m.edges3dB;
     if (lo !== null || hi !== null) add(lo === null || hi === null ? `-3 dB at ${fmtHz(lo ?? hi)}` : `-3 dB: ${fmtHz(lo)} to ${fmtHz(hi)} (${fmtHz(hi - lo)} wide)`, 'the passband around the peak');
+    for (const n of m.notches || []) add(`notch at ${fmtHz(n.f)}: ${n.depth.toFixed(1)} dB deep, -3 dB from ${fmtHz(n.edges3dB[0])} to ${fmtHz(n.edges3dB[1])}`, 'a stopband between two passbands');
     m.stopband.forEach((s, k) => {
       if (s) add(`stopband ${k ? 'above' : 'below'} ${fmtHz(s.edge)}: ${s.attenuation.toFixed(1)} dB`, `from where the response first falls to its highest stopband lobe (at ${fmtHz(s.lobe)})`);
     });
@@ -95,9 +96,9 @@
   }
   $('db').addEventListener('change', draw);
   $('rate').addEventListener('change', (e) => vscode.postMessage({ type: 'rate', value: e.target.value }));
-  $('rec').addEventListener('change', () => { const r = data.recordings[+$('rec').value]; if (r) $('centre').value = r.centre; });
-  $('draw').addEventListener('click', () => vscode.postMessage({ type: 'overlay', recording: +$('rec').value, centre: $('centre').value }));
-  $('clear').addEventListener('click', () => vscode.postMessage({ type: 'clearOverlay', recording: +$('rec').value }));
+  $('rec').addEventListener('change', () => { const r = data.recordings.find((x) => String(x.id) === $('rec').value); if (r) $('centre').value = r.centre; });
+  $('draw').addEventListener('click', () => vscode.postMessage({ type: 'overlay', recording: $('rec').value, centre: $('centre').value }));
+  $('clear').addEventListener('click', () => vscode.postMessage({ type: 'clearOverlay', recording: $('rec').value }));
   window.addEventListener('resize', draw);
 
   window.addEventListener('message', (e) => {
@@ -113,8 +114,8 @@
     data.recordings.forEach((r) => { const o = document.createElement('option'); o.value = r.id; o.textContent = r.name; sel.appendChild(o); });
     $('overlay').hidden = !data.recordings.length;
     if (data.recordings.length) {
-      sel.value = data.recordings.some((r) => String(r.id) === prev) ? prev : '0';
-      if (!$('centre').value) $('centre').value = data.recordings[+sel.value].centre;
+      sel.value = data.recordings.some((r) => String(r.id) === prev) ? prev : String(data.recordings[0].id);
+      if (!$('centre').value || sel.value !== prev) $('centre').value = data.recordings.find((r) => String(r.id) === sel.value).centre;
     }
     summary();
     draw();

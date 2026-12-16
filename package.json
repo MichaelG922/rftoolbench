@@ -152,7 +152,7 @@
         },
         {
           "command": "rftoolbench.showFilterResponse",
-          "when": "resourceExtname =~ /^\\.(npy|npz|txt|csv|taps|fir|coe)$/",
+          "when": "resourceExtname =~ /^\\.(npy|npz|txt|csv|taps|fir|coe)$/i",
           "group": "navigation@92"
         }
       ],

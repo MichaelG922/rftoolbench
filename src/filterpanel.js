@@ -10,11 +10,20 @@ const { parseSi } = require('./util');
 
 const RATE_KEY = 'rftoolbench.filterRate';
 
+/** A frequency with an optional sign and SI suffix (-500k). */
+function parseFreq(text) {
+  const m = /^\s*([+-]?)\s*(.*)$/.exec(text);
+  const v = parseSi(m[2]);
+  return m[1] === '-' ? -v : v;
+}
+
 /** Where the taps come from: a file (explorer), the selection, the whole active document if it parses, or an input box.
  *  -> {taps, name} or undefined (cancelled). Throws a parse error. */
 async function pickTaps(uri) {
-  if (uri && uri.fsPath) return { taps: filter.readTaps(uri.fsPath), name: path.basename(uri.fsPath) };
   const ed = vscode.window.activeTextEditor;
+  // the editor's context menu passes the editor's own file: that means its selection, not the whole file
+  const fromEditor = ed && (!uri || String(uri) === String(ed.document.uri));
+  if (uri && uri.fsPath && !fromEditor) return { taps: filter.readTaps(uri.fsPath), name: path.basename(uri.fsPath) };
   if (ed && !ed.selection.isEmpty) {
     const line = ed.selection.start.line + 1;
     return { taps: filter.parseTaps(ed.document.getText(ed.selection)), name: `${path.basename(ed.document.fileName)}:${line}` };
@@ -43,8 +52,9 @@ class FilterPanel {
     try { got = await pickTaps(uri); } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: filter taps: ${e.message}`); return; }
     if (!got) return;
     const state = this.provider.context.globalState;
-    const recording = this.provider.active || [...this.provider.documents][0];
-    const fs = state.get(RATE_KEY) || recording?.desc?.sampleRate || 1;
+    const recording = this.provider.active || [...this.provider.documents].find((d) => d.desc?.sampleRate);
+    // the open recording's rate; with none, the last one typed in the panel
+    const fs = recording?.desc?.sampleRate || state.get(RATE_KEY) || 1;
     this.current = { ...got, fs };
     if (!this.panel) this.create(); else this.panel.reveal(vscode.ViewColumn.Beside, true);
     this.panel.title = `Filter: ${got.name}`;
@@ -65,7 +75,7 @@ class FilterPanel {
 
   /** The open recordings, for the overlay menu: [{id, name, centre}]. */
   recordings() {
-    return [...this.provider.documents].filter((d) => d.desc).map((d, k) => ({ id: k, name: path.basename(d.uri.fsPath), centre: d.desc.centerFreq || 0, rate: d.desc.sampleRate }));
+    return [...this.provider.documents].filter((d) => d.desc).map((d) => ({ id: String(d.uri), name: path.basename(d.uri.fsPath), centre: d.desc.centerFreq || 0, rate: d.desc.sampleRate }));
   }
 
   send() {
@@ -78,7 +88,7 @@ class FilterPanel {
     if (msg.type === 'ready') this.send();
     else if (msg.type === 'rate') {
       const fs = parseSi(String(msg.value));
-      if (!(fs > 0)) throw new Error(`not a sample rate: ${msg.value}`);
+      if (!(fs > 0 && Number.isFinite(fs))) throw new Error(`not a sample rate: ${msg.value}`);
       this.current.fs = fs;
       await this.provider.context.globalState.update(RATE_KEY, fs);
       this.send();
@@ -88,12 +98,13 @@ class FilterPanel {
 
   /** Draws the response (at the recording's sample rate, `centre` Hz absolute) on recording `id`'s spectrum; null clears it. */
   overlay(id, centre) {
-    const doc = [...this.provider.documents].filter((d) => d.desc)[id];
-    if (!doc) throw new Error('that recording is no longer open');
+    const doc = [...this.provider.documents].find((d) => d.desc && String(d.uri) === id);
+    if (!doc) { this.send(); throw new Error('that recording is no longer open'); }
     let overlay = null;
     if (centre !== null) {
-      const c = parseSi(String(centre));
+      const c = parseFreq(String(centre));
       if (!Number.isFinite(c)) throw new Error(`not a frequency: ${centre}`);
+      if (!(doc.desc.sampleRate > 0)) throw new Error(`${path.basename(doc.uri.fsPath)} has no sample rate yet (Metadata…)`);
       const d = filter.display(this.current.taps, doc.desc.sampleRate, 8192);
       overlay = { name: this.current.name, f: d.freq.map((f) => f + c), db: d.magDb };
       if (!d.complex) { // a real filter's response is symmetric: draw both sides
@@ -132,4 +143,4 @@ function filterHtml(uri, csp, nonce) {
 </body></html>`;
 }
 
-module.exports = { FilterPanel, filterHtml, pickTaps };
+module.exports = { FilterPanel, filterHtml, pickTaps, parseFreq };

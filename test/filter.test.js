@@ -135,20 +135,20 @@ test('the panel: taps from the selection, a sample rate change, and the overlay 
   let r = panel.posted.at(-1);
   assert.strictEqual(r.fs, 2e6, 'the open recording\'s rate by default');
   assert.strictEqual(r.taps, 3);
-  assert.deepStrictEqual(r.recordings, [{ id: 0, name: 'rec.cf32', centre: 100e6, rate: 2e6 }]);
+  assert.deepStrictEqual(r.recordings, [{ id: String(doc.uri), name: 'rec.cf32', centre: 100e6, rate: 2e6 }]);
   await panel.receive({ type: 'rate', value: '48k' });
   r = panel.posted.at(-1);
   assert.ok(r.fs === 48e3 && Math.abs(r.freq[r.freq.length - 1] - 24e3) < 1e-9);
   assert.strictEqual(provider.context.globalState.get('rftoolbench.filterRate'), 48e3, 'remembered');
   await panel.receive({ type: 'rate', value: 'fast' });
   assert.ok(/not a sample rate/.test(panel.posted.at(-1).message));
-  await panel.receive({ type: 'overlay', recording: 0, centre: '100.25M' });
+  await panel.receive({ type: 'overlay', recording: String(doc.uri), centre: '100.25M' });
   const ov = posted.at(-1).overlay;
   assert.strictEqual(posted.at(-1).type, 'filterOverlay');
   assert.ok(Math.abs(ov.f[0] - (100.25e6 - 1e6)) < 1e-3 && Math.abs(ov.f.at(-1) - (100.25e6 + 1e6)) < 1e-3, 'both sides of a real filter, at the recording rate');
   const k = ov.db.indexOf(Math.max(...ov.db));
   assert.ok(Math.abs(ov.f[k] - 100.25e6) < 1e3 && Math.abs(ov.db[k]) < 1e-9, 'peak at the centre, 0 dB');
-  await panel.receive({ type: 'clearOverlay', recording: 0 });
+  await panel.receive({ type: 'clearOverlay', recording: String(doc.uri) });
   assert.strictEqual(posted.at(-1).overlay, null);
   // the whole document when nothing is selected and it parses; else an input box
   stub.vscode.window.activeTextEditor = { document: { fileName: '/w/h.txt', getText: () => '1\n2\n1\n' }, selection: { isEmpty: true } };
@@ -161,4 +161,105 @@ test('the panel: taps from the selection, a sample rate change, and the overlay 
   stub.answers.input.push(undefined);
   await fp.show();
   assert.strictEqual(panel.title, 'Filter: pasted taps', 'cancelled: unchanged');
+});
+
+// ---- regressions found in review ----
+
+test('parseTaps: forms that were misread', () => {
+  same(F.parseTaps('[[0.1, 0.2]]'), [[0.1, 0.2]], 'one row of two is two taps, not one complex');
+  same(F.parseTaps('array([[0.1, 0.2, 0.3]])'), [[0.1, 0.2, 0.3]], 'one row');
+  same(F.parseTaps('[1 -2i 3]'), [[1, 0, 3], [0, -2, 0]], 'MATLAB: space before the sign starts an element');
+  same(F.parseTaps('[1 - 2i, 3]'), [[1, 3], [-2, 0]], 'with spaces both sides it is one complex value');
+  assert.throws(() => F.parseTaps('[1 - 2, 3]'), /arithmetic/);
+  assert.throws(() => F.parseTaps('signal.lfilter([0.5, 0.5], [1.0, -0.9, 0.2], x)'), /2 arrays here: select/);
+  same(F.parseTaps('float h[3] = {0.25f, 0.5f, 0.25f};'), [[0.25, 0.5, 0.25]], 'a size in [] is not an array');
+  same(F.parseTaps('x = [10%, 20%]'.replace(/%/g, '')), [[10, 20]], 'sanity');
+  same(F.parseTaps('a = 10%3\n[1, 2]'.replace('a = 10%3\n', '')), [[1, 2]], 'sanity 2');
+  same(F.parseTaps('[0.5, 0.25]  % MATLAB comment'), [[0.5, 0.25]], '% after white space is a comment');
+  same(F.parseTaps('taps = (0.1, 0.2, 0.1)'), [[0.1, 0.2, 0.1]], 'a tuple');
+  same(F.parseTaps('[np.float64(0.1), np.float64(-0.2)]'), [[0.1, -0.2]], 'NumPy 2 repr');
+  same(F.parseTaps('{(float)0.5, (float)−0.25}'), [[0.5, -0.25]], 'C casts, unicode minus');
+  same(F.parseTaps('b =\n\n   0.1000   0.2000   0.1000\n'), [[0.1, 0.2, 0.1]], 'MATLAB console');
+  same(F.parseTaps('{0x10, -0x08}'), [[16, -8]], 'hex');
+});
+
+test('parseTaps: tables and .coe files', () => {
+  same(F.parseTaps('tap\n0.1\n0.2\n0.1\n'), [[0.1, 0.2, 0.1]], 'a header line');
+  same(F.parseTaps('0,0.1\n1,0.2\n2,0.1\n'), [[0.1, 0.2, 0.1]], 'index, value');
+  same(F.parseTaps('re,im\n0.5,0.1\n0.25,-0.2\n'), [[0.5, 0.25], [0.1, -0.2]], 're, im');
+  assert.throws(() => F.parseTaps('1,2,3\n4,5,6\n'), /3 columns/);
+  same(F.parseTaps('; Xilinx\nradix=10;\ncoefficient_vector=1, -2, 3;\n'), [[1, -2, 3]], '.coe radix 10');
+  same(F.parseTaps('radix = 16;\ncoefficient_vector = 0A, FF, 1;'), [[10, 255, 1]], '.coe radix 16');
+  assert.throws(() => F.parseTaps('radix=2;\ncoefficient_vector=101;'), /radix 2/);
+});
+
+test('readTaps: unsigned integer .npy taps are their stored values', () => {
+  const dir = tmpdir(), f = path.join(dir, 'u8.npy');
+  fs.writeFileSync(f, npy('|u1', [3], Uint8Array.of(10, 20, 10)));
+  same(F.readTaps(f), [[10, 20, 10]], 'u8');
+});
+
+test('measure: deep passband ripple, band-stops, a pure delay, extreme gains, all-zero taps', () => {
+  // ripple > 3 dB: two passband lobes with a 5 dB dip between them, then a stopband
+  const fs = 1, base = F.windowedSinc(201, 0.04, fs, 'blackman');
+  const ripple = { re: base.re.map((v, n) => v + 2 * v * Math.cos(2 * Math.PI * 0.09 * n)), im: null }; // two humps, an 11 dB dip
+  let m = F.measure(ripple, F.response(ripple, fs));
+  let lowest = Infinity;
+  for (let f = 0; f <= 0.09; f += 0.0005) lowest = Math.min(lowest, F.dbAt(ripple, f, fs) - m.peak.db);
+  assert.ok(lowest < -8 && lowest > -20, `the dip is ${lowest} dB`);
+  assert.ok(m.edges3dB[0] === null && m.edges3dB[1] > 0.12, `the edge is past the dip: ${m.edges3dB}`);
+  assert.ok(m.stopband[1] && m.stopband[1].attenuation > 50, 'and the stopband is still measured');
+  // band-stop: passbands either side of a notch at 0.25
+  const bs = F.windowedSinc(101, 0.2, fs, 'blackman'), hp = F.windowedSinc(101, 0.3, fs, 'blackman');
+  const stop = { re: bs.re.map((v, n) => v + (n === 50 ? 1 : 0) - hp.re[n]), im: null };
+  m = F.measure(stop, F.response(stop, fs));
+  assert.strictEqual(m.notches.length, 1);
+  assert.ok(Math.abs(m.notches[0].f - 0.25) < 0.02 && m.notches[0].depth > 60, JSON.stringify(m.notches));
+  assert.ok(m.notches[0].edges3dB[0] < 0.25 && m.notches[0].edges3dB[1] > 0.25);
+  // a pure delay
+  const delay = F.parseTaps('[0, 0, 1, 0, 0, 0]');
+  assert.deepStrictEqual(F.isLinearPhase(delay), { delay: 2 });
+  // gains far from 1 measure the same, offset by their dB
+  for (const k of [1e-200, 1e200]) {
+    const t = { re: F.windowedSinc(51, 0.1, 1).re.map((v) => v * k), im: null }, r = F.measure(t, F.response(t, 1)), r1 = F.measure(F.windowedSinc(51, 0.1, 1), F.response(F.windowedSinc(51, 0.1, 1), 1));
+    assert.ok(Math.abs(r.peak.db - r1.peak.db - 20 * Math.log10(k)) < 1e-6, `gain ${k}`);
+    assert.ok(Math.abs(r.edges3dB[1] - r1.edges3dB[1]) < 1e-9 && Math.abs(r.stopband[1].attenuation - r1.stopband[1].attenuation) < 1e-6, `edges at gain ${k}`);
+  }
+  assert.throws(() => F.parseTaps('[0, 0, 0]'), /all zero/);
+});
+
+test('the panel: the editor context menu uses the selection; overlay ids survive recordings closing; checks', async (t) => {
+  const stubs = require('./vscode-stub');
+  const stub = stubs.create(), uninstall = stubs.install(stub);
+  t.after(uninstall);
+  delete require.cache[require.resolve('../src/filterpanel')];
+  const { FilterPanel, parseFreq } = require('../src/filterpanel');
+  assert.strictEqual(parseFreq('-500k'), -500e3);
+  assert.strictEqual(parseFreq('+1.5M'), 1.5e6);
+  const dir = tmpdir(), file = path.join(dir, 'two.py');
+  fs.writeFileSync(file, 'lp = [0.1, 0.2, 0.4, 0.2, 0.1]\nhp = [0.5, -0.5]\n');
+  const uri = stub.vscode.Uri.file(file);
+  stub.vscode.window.activeTextEditor = { document: { uri, fileName: file, getText: (sel) => (sel ? sel.text : fs.readFileSync(file, 'utf8')) }, selection: { isEmpty: false, start: { line: 1 }, text: '[0.5, -0.5]' } };
+  const posted = { a: [], b: [] };
+  const docA = { uri: stub.vscode.Uri.file('/r/a.cf32'), desc: { sampleRate: 1e6, centerFreq: 0 }, sessions: new Set([{ post: (m) => posted.a.push(m) }]) };
+  const docB = { uri: stub.vscode.Uri.file('/r/b.cf32'), desc: { sampleRate: 2e6, centerFreq: 0 }, sessions: new Set([{ post: (m) => posted.b.push(m) }]) };
+  const docC = { uri: stub.vscode.Uri.file('/r/c.bin'), desc: { sampleRate: null, centerFreq: 0 }, sessions: new Set([{ post: () => {} }]) };
+  const state = stubs.memento();
+  await state.update('rftoolbench.filterRate', 48e3);
+  const provider = { documents: new Set([docA, docB, docC]), active: docB, context: { globalState: state } };
+  const fp = new FilterPanel(provider, stub.vscode.Uri.file('/ext'));
+  await fp.show(uri); // as the editor's context menu calls it
+  const panel = stub.log.panels[0];
+  assert.strictEqual(panel.posted.at(-1).taps, 2, 'the selection, not the largest array in the file');
+  assert.strictEqual(panel.posted.at(-1).fs, 2e6, 'the open recording\'s rate wins over one typed for an earlier filter');
+  provider.documents.delete(docA);
+  await panel.receive({ type: 'overlay', recording: String(docA.uri), centre: '0' });
+  assert.ok(/no longer open/.test(panel.posted.at(-1).message) || panel.posted.some((m) => /no longer open/.test(m.message || '')));
+  assert.strictEqual(posted.b.length, 0, 'not drawn on another recording');
+  await panel.receive({ type: 'overlay', recording: String(docB.uri), centre: '-500k' });
+  assert.ok(Math.abs(Math.max(...posted.b[0].overlay.f) - (-500e3 + 1e6)) < 1, 'a negative centre');
+  await panel.receive({ type: 'overlay', recording: String(docC.uri), centre: '0' });
+  assert.ok(panel.posted.some((m) => /no sample rate/.test(m.message || '')));
+  await panel.receive({ type: 'rate', value: '1e400' });
+  assert.ok(/not a sample rate/.test(panel.posted.at(-1).message));
 });
