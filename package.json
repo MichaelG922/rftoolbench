@@ -126,6 +126,16 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "rftoolbench.viewDebugVariable",
+        "title": "View in RF Toolbench",
+        "category": "RF Toolbench"
+      },
+      {
+        "command": "rftoolbench.viewDebugExpression",
+        "title": "View in RF Toolbench",
+        "category": "RF Toolbench"
+      },
+      {
         "command": "rftoolbench.stopRerun",
         "title": "Stop Rerunning the Tool on Save",
         "category": "RF Toolbench"
@@ -153,6 +163,13 @@
       }
     ],
     "menus": {
+      "debug/variables/context": [
+        {
+          "command": "rftoolbench.viewDebugVariable",
+          "when": "debugType == python || debugType == debugpy",
+          "group": "navigation@90"
+        }
+      ],
       "explorer/context": [
         {
           "command": "rftoolbench.openIq",
@@ -176,6 +193,11 @@
       ],
       "editor/context": [
         {
+          "command": "rftoolbench.viewDebugExpression",
+          "when": "inDebugMode && (debugType == python || debugType == debugpy) && editorLangId == python",
+          "group": "debug@90"
+        },
+        {
           "command": "rftoolbench.showFilterResponse",
           "when": "editorHasSelection",
           "group": "navigation@90"
@@ -193,6 +215,14 @@
         {
           "command": "rftoolbench.compareWith",
           "when": "activeCustomEditorId == rftoolbench.iqViewer || activeCustomEditorId == rftoolbench.iqViewerOptional"
+        },
+        {
+          "command": "rftoolbench.viewDebugVariable",
+          "when": "false"
+        },
+        {
+          "command": "rftoolbench.viewDebugExpression",
+          "when": "inDebugMode && (debugType == python || debugType == debugpy)"
         },
         {
           "command": "rftoolbench.editMetadata",

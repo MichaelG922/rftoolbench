@@ -481,6 +481,31 @@ and score it.
   - It prints the same JSON, and exits with 3 when the score is below a minimum. With no candidates, precision is
     undefined (`null`), which meets only `--min-precision 0`; likewise recall with no truth.
 
+## Viewing an array from the Python debugger
+
+While a Python program is paused under the debugger (debugpy), right-click a variable in **Variables** and pick **View in
+RF Toolbench**. In the editor, select an expression, right-click and pick **View in RF Toolbench**.
+
+- **Arrays:**
+  - 1-D complex arrays (complex64 / complex128; an (N, 1) column too);
+  - real (N, 2) arrays of I, Q pairs. Integer pairs are scaled to full scale as the viewer reads them (int16 / 32768).
+  - Anything else gets a message saying what it is.
+- **Sample rate:**
+  - It is asked for, offered from a variable named like `fs`, `sample_rate`, `samp_rate`, `sampling_rate`, `sr` or `rate`
+    (locals before globals).
+  - Once given, it is remembered for that expression.
+  - A variable like `fc` or `center_freq` sets the centre frequency.
+- **How it works:**
+  - The array is written by the program itself, through the debugger, as a cf32 SigMF recording in a temporary folder. It
+    then opens beside the editor.
+  - The expression is passed as a string, so nothing in it can break the code around it.
+  - It needs NumPy in the program, and the program running on this machine. A program in a container or on another
+    machine writes where this window cannot see, and is told so.
+- **Update at each stop** (offered after opening) writes the array again whenever the program stops. The open viewer then
+  reloads with auto-reload. An expression not in scope at a stop is skipped, with a status-bar note.
+- **Cleanup:** the files are removed when the debug session ends, and the folder when the window closes. Folders left by
+  windows that crashed are removed at the next start.
+
 ## How it works
 
 ```
@@ -527,6 +552,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `synth` | test signals: each type's SNR, centre and symbol rate measured back from the file (the symbol rate by Time / IQ's estimator, within 1 %), the annotations, byte-identical repeats, recipe checking, the command and the CLI |
 | `score` | matching at the IoU threshold exactly (constructed overlaps), one to one, totals that add up (also over random boxes); labels inserted into `.sigmf-meta` files of several layouts leaving every other byte; truth files; Score in the session; Add to truth and Save score in the editor; `rftoolbench score` and its exit code |
 | `cli` | `render` gives byte-identical PNGs with signals in the right place; `measure` equals the viewer's numbers (through the worker pool) and stored values within tolerances; errors and exit codes |
+| `debugview` | the generated Python expression run for real (NumPy) in a stand-in debug session: complex64 / complex128 / (N, 2) float and int16 pairs written as cf32, quoting (quotes, backslashes, comments, new lines), the sample rate and centre found by name, messages for other types; the command (rate offered or remembered, opened beside, updated at each stop, files removed when the session ends); stale folders |
 | `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |

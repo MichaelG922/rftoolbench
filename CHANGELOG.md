@@ -15,6 +15,9 @@
 - **Generate Test Signal:** a SigMF recording from a JSON recipe of tones, chirps, noise and PSK / QAM / FSK / OOK bursts, each
   annotated with its true parameters. It has a seed for byte-identical output, and `tools/synth.js` runs it from the command
   line. (#6)
+- **View in RF Toolbench** from the Python debugger (debugpy): a complex (or (N, 2) I/Q) NumPy array in the paused program
+  becomes a temporary SigMF recording in the viewer, optionally updated at each stop. The sample rate comes from a variable
+  like `fs` or is asked for, and the files are removed when the session ends. (#9)
 - **Show Filter Response:** an FIR filter's magnitude, phase and group delay, with its -3 dB and stopband edges and its
   stopband attenuation measured. The taps come from selected code (Python, NumPy, C, C++, MATLAB), a `.npy` or a text file.
   The response can be overlaid on an open recording's spectrum. (#5)

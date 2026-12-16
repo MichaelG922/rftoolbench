@@ -3,6 +3,7 @@ const vscode = require('vscode');
 const { FilterPanel } = require('./filterpanel');
 const { IqEditorProvider } = require('./editor');
 const { Pool } = require('./dsp/pool');
+const { DebugViewer } = require('./debugview');
 
 let pool = null;
 
@@ -11,6 +12,7 @@ function activate(context) {
   const provider = new IqEditorProvider(context, pool);
   const options = { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: true };
   const filterPanel = new FilterPanel(provider, context.extensionUri);
+  const debugViewer = new DebugViewer(vscode, context);
   context.subscriptions.push(
     vscode.window.registerCustomEditorProvider('rftoolbench.iqViewer', provider, options),
     vscode.window.registerCustomEditorProvider('rftoolbench.iqViewerOptional', provider, options),
@@ -26,6 +28,12 @@ function activate(context) {
     provider,
     vscode.commands.registerCommand('rftoolbench.showFilterResponse', (uri) => filterPanel.show(uri)),
     vscode.commands.registerCommand('rftoolbench.generateSignal', (uri) => require('./synthcmd').generate(uri)),
+    // View in RF Toolbench while debugging Python
+    debugViewer,
+    vscode.commands.registerCommand('rftoolbench.viewDebugVariable', (arg) => debugViewer.viewVariable(arg)),
+    vscode.commands.registerCommand('rftoolbench.viewDebugExpression', () => debugViewer.viewSelection()),
+    vscode.debug.registerDebugAdapterTrackerFactory('*', debugViewer.trackerFactory()),
+    vscode.debug.onDidTerminateDebugSession((s) => debugViewer.onTerminated(s)),
     { dispose: () => pool.dispose() },
   );
 }
