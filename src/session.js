@@ -5,6 +5,7 @@
 
 const path = require('path');
 const formats = require('./iq/formats');
+const compare = require('./compare');
 const { planView } = require('./dsp/spectrogram');
 const { WINDOWS } = require('./dsp/fft');
 const { findEvents, validateMask } = require('./dsp/mask');
@@ -61,6 +62,7 @@ class ViewerSession {
     });
     const file = this.options.candidatesFile && this.options.candidatesFile();
     if (file) this.showCandidates(file, true);
+    if (this.compare) this.postCompare(); // the webview was reloaded
   }
 
   /** Posts the candidates in `file` (candidates.js) with any mismatch notes. `quiet`: a remembered file that has gone is forgotten
@@ -226,6 +228,44 @@ class ViewerSession {
     if (desc.missing.length) return;
     const r = await this.pool.spectrum(formats.workerView(desc), msg, this.options.maxFft());
     this.post({ type: 'spectrum', reqId: msg.reqId, t: msg.t, plan: r.plan, mean: r.mean, peak: r.peak });
+    if (this.compare) await this.compareSpectrum(desc, msg, r.plan);
+  }
+
+  // ---------- comparing with another recording ----------
+  /** Compare with another recording (null: stop): `c` = {desc: () => its description, offset: s or null (null: worked out,
+   *  compare.align), name}. Its spectrum then follows this one's, at the same absolute time and frequencies. */
+  setCompare(c) {
+    this.compare = c ? { ...c } : null;
+    this.postCompare();
+  }
+  compareInfo() {
+    const c = this.compare;
+    if (!c) return null;
+    const b = c.desc(), al = compare.align(this.getDesc(), b, { offset: c.offset });
+    return { name: c.name, by: al.by, offset: al.offset, time: al.time, freq: al.freq, notes: al.notes, centerFreq: b.centerFreq || 0, sampleRate: b.sampleRate, linked: !!c.linked, linkZoom: !!c.linkZoom };
+  }
+  postCompare() {
+    let info = null;
+    try { info = this.compareInfo(); } catch (e) { this.compare = null; this.post({ type: 'error', message: `Compare: ${e.message}` }); }
+    this.post({ type: 'compare', info });
+  }
+  /** The compared recording's spectrum for spectrum request `msg` (this recording's plan `plan`): at the matching time, over the
+   *  same absolute frequencies, at about the same bin width. Posts {type: 'compareSpectrum', reqId, plan, mean, centerFreq} or
+   *  {..., plan: null, why} when it holds nothing there. */
+  async compareSpectrum(a, msg, plan) {
+    const c = this.compare;
+    let b;
+    try { b = c.desc(); } catch (e) { this.post({ type: 'compareSpectrum', reqId: msg.reqId, plan: null, why: e.message }); return; }
+    const al = compare.align(a, b, { offset: c.offset });
+    const tb = compare.toOther(al, b, msg.t);
+    const req = compare.otherSpectrumRequest(a, b, msg, plan.binHz);
+    if (tb === null || !req) {
+      this.post({ type: 'compareSpectrum', reqId: msg.reqId, plan: null, why: tb === null ? 'not recording at this time' : 'covers none of this view' });
+      return;
+    }
+    const r = await this.pool.spectrum(formats.workerView(b), { ...msg, ...req, t: tb }, Math.max(this.options.maxFft(), req.fftSize));
+    if (this.compare !== c) return; // cleared or replaced meanwhile
+    this.post({ type: 'compareSpectrum', reqId: msg.reqId, plan: r.plan, mean: r.mean, centerFreq: b.centerFreq || 0 });
   }
 
   /** Persistence over every FFT frame of msg's span (spectrogram.persistFrames), split across the pool and summed.
@@ -252,6 +292,7 @@ class ViewerSession {
     // a scan in progress carries on (on a growing capture it would otherwise never finish): it covers the part it planned
     for (const ch of [this.channel, this.overviewChannel, this.persistChannel]) this.pool.cancel(ch);
     this.post({ type: 'reload', info: info(this.getDesc(), this.options.fileName) });
+    if (this.compare) this.postCompare(); // the overlap may have changed
   }
 
   /** The recording changed on disk but can no longer be read (deleted, half written, broken metadata). */
@@ -341,6 +382,7 @@ function viewerHtml(uri, csp, nonce) {
       <span class="grp">Reference</span>
       <button id="reffreeze" title="Keep the current trace (average if shown) as the reference (R)">Freeze</button>
       <button id="refclear">Clear</button>
+      <button id="compare" title="Compare with another recording: its spectrum as a second trace (pink), at the same time and absolute frequency; or open it beside with the playheads linked">Compare…</button>
       <label title="Plot live (or average) minus the reference, in dB"><input id="refdiff" type="checkbox" disabled> Live − ref</label>
       <span class="sep"></span>
       <span class="grp">Mask</span>

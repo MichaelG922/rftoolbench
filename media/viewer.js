@@ -33,6 +33,10 @@
   const spec = { reqId: 0, inflight: false, again: false, line: null, plan: null, hold: null, min: null, avg: null, holdKey: '' };
   // the averaged trace: exponential average of the live lines, in linear power, each new line weighing 1 / ui.avgDepth
   let reference = null; // frozen trace: {freqLo (absolute Hz, left edge of column 0), colHz, binHz, data}
+  // Compare With: the other recording ({name, by, offset, time, freq, notes, linked, linkZoom}) and its spectrum at the playhead
+  // (like reference, or {why} when it holds nothing there)
+  let compared = null, compareTrace = null;
+  const link = { applying: false, last: 0, timer: null };
   let mask = null; // {points: [{f (absolute Hz), db}], binHz}: levels are per bin at binHz, moved by 10 log10 of other bin widths
   let maskDrag = null;
   const scan = { reqId: 0, running: false, events: [], selected: -1, show: true };
@@ -165,6 +169,7 @@
     Object.keys(dirty).forEach((k) => (dirty[k] = true));
     requestView();
     requestSpectrum();
+    linkView();
     persist();
   }
   const wfCss = () => canvases.overlay.getBoundingClientRect();
@@ -394,7 +399,8 @@
   }
 
   // ---------- spectrum ----------
-  const diffMode = () => ui.refDiff && reference;
+  const diffRef = () => reference || (compareTrace && compareTrace.data ? compareTrace : null);
+  const diffMode = () => ui.refDiff && diffRef();
   function specRange() { return diffMode() ? [-30, 30] : [ui.dbMin - 10, ui.dbMax + 10]; }
   /** The trace the markers, mask and reference work from: the average when shown, else the live line. */
   const primaryTrace = () => (ui.avgTrace && spec.avg ? spec.avg : ui.liveTrace ? spec.line : null);
@@ -456,16 +462,24 @@
     const stroke = (colour, width, dash) => { c.strokeStyle = colour; c.lineWidth = width * dpr; c.setLineDash(dash ? dash.map((d) => d * dpr) : []); c.stroke(); c.setLineDash([]); };
     const n = spec.line.length;
     // the reference at this column's frequency, moved to this bin width (it may have been frozen at another zoom)
-    const refAt = (i) => {
-      const j = Math.floor((absFreq(colF(i)) - reference.freqLo) / reference.colHz);
-      return j >= 0 && j < reference.data.length ? reference.data[j] + 10 * Math.log10(p.binHz / reference.binHz) : NaN;
+    // A frozen reference is moved to this bin width, so noise levels compare. A compared recording is not: a tone reads the same
+    // at any bin width, and its FFT may not reach this one (a narrow extraction has too few bins); the label says when noise
+    // levels then differ.
+    const traceAt = (tr) => {
+      const adjust = tr === reference ? 10 * Math.log10(p.binHz / tr.binHz) : 0;
+      return (i) => {
+        const j = Math.floor((absFreq(colF(i)) - tr.freqLo) / tr.colHz);
+        return j >= 0 && j < tr.data.length ? tr.data[j] + adjust : NaN;
+      };
     };
+    const refAt = reference && traceAt(reference);
     const primary = primaryTrace();
     if (ui.persist && !diffMode()) drawPersistence(c, w, h, lo, hi);
     if (diffMode()) {
       c.strokeStyle = 'rgba(255, 255, 255, 0.35)'; c.lineWidth = dpr;
       c.beginPath(); c.moveTo(0, yOf(0)); c.lineTo(w, yOf(0)); c.stroke();
-      if (primary) { path(n, (i) => primary[i] - refAt(i)); stroke('#4dd0e1', 1.5); }
+      const at = traceAt(diffRef());
+      if (primary) { path(n, (i) => primary[i] - at(i)); stroke('#4dd0e1', 1.5); }
     } else {
       if (ui.peakHold && spec.hold) { path(n, (i) => spec.hold[i]); stroke('rgba(255, 170, 60, 0.85)', 1); }
       if (ui.minHold && spec.min) { path(n, (i) => spec.min[i]); stroke('rgba(77, 208, 225, 0.85)', 1); }
@@ -478,9 +492,18 @@
       }
       if (ui.liveTrace && primary !== spec.line) { path(n, (i) => spec.line[i]); stroke('rgba(240, 240, 240, 0.85)', 1); }
       if (primary) { path(n, (i) => primary[i]); stroke('#2f8cff', 1.5); }
+      // the compared recording on top: where the two agree it would otherwise be hidden
+      if (compareTrace && compareTrace.data) { path(n, traceAt(compareTrace)); stroke('rgba(255, 121, 198, 0.9)', 1.25, [6, 2]); }
       if (mask) drawMask(c, w, h, dpr, yOf, primary, colF);
     }
     if (filterOverlay) drawFilterOverlay(c, w, h, dpr, lo, hi);
+    if (compared) {
+      const binDb = compareTrace && compareTrace.data ? 10 * Math.log10(p.binHz / compareTrace.binHz) : 0;
+      const label = `${diffMode() && !reference ? 'live − ' : ''}${compared.name}${compareTrace && compareTrace.why ? `: ${compareTrace.why}` : ''}`
+        + (Math.abs(binDb) >= 1 ? ` (bins ${fmtHz(compareTrace.binHz)} vs ${fmtHz(p.binHz)}: its noise ${binDb > 0 ? `${binDb.toFixed(1)} dB lower` : `${(-binDb).toFixed(1)} dB higher`})` : '');
+      c.font = `${10 * dpr}px ${fontFamily()}`; c.fillStyle = 'rgba(255, 121, 198, 0.95)'; c.textAlign = 'right';
+      c.fillText(label, w - 6 * dpr, 12 * dpr); c.textAlign = 'left';
+    }
     if (ui.occupancy && mask && !diffMode()) drawOccupancy(c, w, h, dpr);
     c.font = `${10 * dpr}px ${fontFamily()}`;
     drawMarkers(c, w, h, dpr, true);
@@ -749,6 +772,7 @@
     dirty.overlay = dirty.mini = true;
     if (td.data) dirty.td = true;
     requestSpectrum();
+    linkCursor();
     if (!play.playing) persist(); // a click or a scrub; while playing, pausing saves
   }
 
@@ -1226,7 +1250,52 @@
     $('refdiff').disabled = false;
     dirty.spec = dirty.axes = true;
   }
-  function clearReference() { reference = null; ui.refDiff = false; $('refdiff').checked = false; $('refdiff').disabled = true; dirty.spec = dirty.axes = true; }
+  function clearReference() {
+    reference = null;
+    if (!compared) { ui.refDiff = false; $('refdiff').checked = false; $('refdiff').disabled = true; }
+    dirty.spec = dirty.axes = true;
+  }
+
+  // ---------- Compare With ----------
+  function onCompare(c) {
+    compared = c; compareTrace = null;
+    if (c) $('refdiff').disabled = false;
+    else if (!reference) { ui.refDiff = false; $('refdiff').checked = false; $('refdiff').disabled = true; }
+    renderInfo();
+    dirty.spec = dirty.axes = true;
+    requestSpectrum();
+  }
+  function onCompareSpectrum(msg) {
+    if (!compared || msg.reqId < (compareTrace ? compareTrace.reqId : 0)) return;
+    const p = msg.plan;
+    compareTrace = p ? { reqId: msg.reqId, freqLo: msg.centerFreq + p.freqLo, colHz: p.colHz, binHz: p.binHz, data: toArray(msg.mean, Float32Array) } : { reqId: msg.reqId, why: msg.why };
+    dirty.spec = true;
+  }
+  /** Linked viewers: this one's playhead (and, linked zoom, its view) to the other, at most 20 times a second while playing. */
+  function linkCursor() {
+    if (!compared || !compared.linked || link.applying) return;
+    const send = () => { link.timer = null; link.last = performance.now(); vscode.postMessage({ type: 'linkCursor', t: play.t }); };
+    if (link.timer) return;
+    const wait = 50 - (performance.now() - link.last);
+    if (wait > 0) link.timer = setTimeout(send, wait); else send();
+  }
+  function linkView() {
+    if (!compared || !compared.linkZoom || link.applying || !view) return;
+    vscode.postMessage({ type: 'linkView', t0: view.t0, t1: view.t1, f0: absFreq(view.f0), f1: absFreq(view.f1) });
+  }
+  function applyLinked(fn) { link.applying = true; try { fn(); } finally { link.applying = false; } }
+  function onLinkTime(t) {
+    if (!info || !view || info.missing.length) return;
+    applyLinked(() => {
+      setTime(t);
+      // keep the playhead in view: centre it if it left
+      if (play.t < view.t0 || play.t > view.t1) { const span = view.t1 - view.t0; setView({ ...view, t0: play.t - span / 2, t1: play.t + span / 2 }); }
+    });
+  }
+  function onLinkView(m) {
+    if (!info || !view || info.missing.length) return;
+    applyLinked(() => setView({ t0: m.t0, t1: m.t1, f0: m.f0 - (info.centerFreq || 0), f1: m.f1 - (info.centerFreq || 0) }));
+  }
 
   // ---------- mask and new-energy scan ----------
   const margin = () => +$('maskmargin').value || 0;
@@ -1642,6 +1711,7 @@
   onChange('avgdepth', (e) => { ui.avgDepth = +e.target.value; persist(); });
   $('reffreeze').addEventListener('click', freezeReference);
   $('refclear').addEventListener('click', clearReference);
+  $('compare').addEventListener('click', () => vscode.postMessage({ type: 'compareWith' }));
   onChange('refdiff', (e) => { ui.refDiff = e.target.checked; dirty.spec = dirty.axes = true; });
   $('masklearn').addEventListener('click', learnMask);
   $('maskflat').addEventListener('click', flatMask);
@@ -1899,6 +1969,15 @@
       add(`filter: ${filterOverlay.name} ✕`, 'the filter response drawn on the spectrum: click to remove', 'chip filter');
       el.lastChild.addEventListener('click', () => { filterOverlay = null; renderInfo(); dirty.spec = true; });
     }
+    if (compared) {
+      const by = { extraction: 'by where it was extracted', datetime: 'by their start times (core:datetime)', manual: 'by the offset set by hand', start: 'at their starts (nothing else to go on)' }[compared.by];
+      const off = compared.offset ? `, starts at ${compared.offset > 0 ? '+' : ''}${fmtTime(compared.offset)}` : '';
+      add(`vs ${compared.name}${compared.linked ? ' (linked)' : ''}`, `Compared with ${compared.name}: its spectrum is the pink trace, lined up ${by}${off}. Click to set its time offset.`, 'chip compare');
+      el.lastChild.addEventListener('click', () => vscode.postMessage({ type: 'compareOffset' }));
+      add('✕', 'stop comparing', 'chip compare');
+      el.lastChild.addEventListener('click', () => vscode.postMessage({ type: 'compareClear' }));
+      for (const n of compared.notes) add('note', n, 'chip warn');
+    }
   }
 
   window.addEventListener('message', (e) => {
@@ -1929,6 +2008,10 @@
       case 'candidates': onCandidates(msg); break;
       case 'audioPlan': case 'audioChunk': case 'audioEnd': onAudio(msg); break;
       case 'filterOverlay': filterOverlay = msg.overlay; renderInfo(); dirty.spec = true; break;
+      case 'compare': onCompare(msg.info); break;
+      case 'compareSpectrum': onCompareSpectrum(msg); break;
+      case 'linkTime': onLinkTime(msg.t); break;
+      case 'linkView': onLinkView(msg); break;
       case 'error': $('status').textContent = `Error: ${msg.message}`; spec.inflight = false; break;
     }
   });

@@ -30,9 +30,11 @@ function args(argv) {
     else if (a === '--datatype') out.datatype = argv[++i];
     else if (a === '--candidates') out.candidates = argv[++i];
     else if (a === '--member') out.member = argv[++i];
+    else if (a === '--compare') out.compare = argv[++i];
+    else if (a === '--link') out.link = argv[++i];
     else out.file = a;
   }
-  if (!out.file) { console.error('usage: node tools/devserver.js <recording> [--port N] [--sample-rate R --center F --datatype T] [--candidates FILE] [--member NAME (an .npz array)]'); process.exit(2); }
+  if (!out.file) { console.error('usage: node tools/devserver.js <recording> [--port N] [--sample-rate R --center F --datatype T] [--candidates FILE] [--member NAME (an .npz array)] [--compare OTHER [--link trace|linked|zoom]]'); process.exit(2); }
   return out;
 }
 
@@ -96,8 +98,18 @@ function main() {
         error: (m) => console.error('[webview error]', m.message),
         saveView: (m) => { savedView = m.state; },
         saveMarks: (m) => { marks = { markers: m.markers, bands: m.bands, mask: m.mask || null }; },
+        compareWith: () => console.log('[compareWith] (start with --compare OTHER)'),
+        compareClear: () => { session.setCompare(null); console.log('[compareClear]'); },
+        compareOffset: () => console.log('[compareOffset]'),
+        linkCursor: (m) => { console.log(`[linkCursor] ${m.t}`); post({ type: 'devLink', ...m }); },
+        linkView: (m) => { console.log(`[linkView] ${JSON.stringify(m)}`); post({ type: 'devLink', ...m }); },
       },
     });
+    // Compare With, as the extension sets it up: the other recording's spectrum as a second trace
+    if (o.compare) {
+      const other = formats.describe(path.resolve(o.compare));
+      session.setCompare({ desc: () => other, offset: null, name: path.basename(other.dataPath), linked: !!o.link && o.link !== 'trace', linkZoom: o.link === 'zoom' });
+    }
   };
 
   // as the extension does (rftoolbench.autoReload): a change on disk refreshes the open page in place

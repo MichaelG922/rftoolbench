@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- **Compare With Another Recording:** its spectrum as a second trace, lined up in absolute frequency and in time (by the
+  extraction's recorded origin, `core:datetime`, or an offset). It can also open beside this one with the playhead, and
+  optionally the zoom, linked. Extractions now record where in their source they start (`rftoolbench:source`). (#4)
 - **Show Filter Response:** an FIR filter's magnitude, phase and group delay, with its -3 dB and stopband edges and its
   stopband attenuation measured. The taps come from selected code (Python, NumPy, C, C++, MATLAB), a `.npy` or a text file.
   The response can be overlaid on an open recording's spectrum. (#5)

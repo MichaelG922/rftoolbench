@@ -70,6 +70,8 @@ function describeSigmf(filePath) {
   const cap = (meta.captures || [])[0] || {};
   set(d, 'centerFreq', cap['core:frequency'], 'sigmf-meta');
   set(d, 'datetime', cap['core:datetime'], 'sigmf-meta');
+  const src = g['rftoolbench:source']; // an extraction: the file it came from and where in it it starts
+  if (src && typeof src.file === 'string' && Number.isFinite(src.offset_s)) d.origin = { file: src.file, offset_s: src.offset_s };
   if ((g['core:num_channels'] || 1) > 1) d.notes.push(`${g['core:num_channels']} channels interleaved: showing them as one stream`);
   if ((meta.captures || []).length > 1) d.notes.push(`${meta.captures.length} capture segments: using the first segment's frequency`);
   d.annotations = (meta.annotations || []).map((a) => ({

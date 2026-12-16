@@ -192,3 +192,4 @@ kbd {
 #tdperiod { width: 8.5em; }
 
 .chip.filter { cursor: pointer; color: #78ff8c; border: 1px solid rgba(120, 255, 140, 0.5); }
+.chip.compare { cursor: pointer; color: #ff79c6; border: 1px solid rgba(255, 121, 198, 0.5); }

@@ -22,6 +22,7 @@ function activate(context) {
     vscode.commands.registerCommand('rftoolbench.openCandidates', (uri) => provider.openCandidates(uri)),
     vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('rftoolbench.autoReload')) provider.autoReloadChanged(); }),
     vscode.commands.registerCommand('rftoolbench.stopRerun', () => provider.stopRerun()),
+    vscode.commands.registerCommand('rftoolbench.compareWith', (uri) => provider.compareWith(uri)),
     provider,
     vscode.commands.registerCommand('rftoolbench.showFilterResponse', (uri) => filterPanel.show(uri)),
     { dispose: () => pool.dispose() },

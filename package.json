@@ -128,6 +128,11 @@
         "category": "RF Toolbench"
       },
       {
+        "command": "rftoolbench.compareWith",
+        "title": "Compare With Another Recording…",
+        "category": "RF Toolbench"
+      },
+      {
         "command": "rftoolbench.showFilterResponse",
         "title": "Show Filter Response",
         "category": "RF Toolbench",
@@ -171,6 +176,10 @@
         {
           "command": "rftoolbench.stopRerun",
           "when": "rftoolbench.rerunBound"
+        },
+        {
+          "command": "rftoolbench.compareWith",
+          "when": "activeCustomEditorId == rftoolbench.iqViewer || activeCustomEditorId == rftoolbench.iqViewerOptional"
         },
         {
           "command": "rftoolbench.editMetadata",

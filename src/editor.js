@@ -25,10 +25,16 @@ const { parseSi, formatHz } = require('./util');
 const extract = require('./extract');
 const tools = require('./tools');
 const candidates = require('./candidates');
+const compare = require('./compare');
 
 const candidatesKey = (dataPath) => `rftoolbench.candidates:${dataPath}`;
 const viewKey = (dataPath) => `rftoolbench.view:${dataPath}`;
 const rememberView = () => vscode.workspace.getConfiguration('rftoolbench').get('rememberView', true);
+const { samePath } = runner;
+/** Sizes and change times of a description's files: a compared recording not open in a viewer is read again when they change. */
+function stampOf(desc) {
+  return [desc.dataPath, desc.metaPath, desc.sidecarPath].filter(Boolean).map((p) => { try { const st = fs.statSync(p); return `${st.size}:${st.mtimeMs}`; } catch { return '-'; } }).join('|');
+}
 const JSON_FILTER = { 'Candidates (JSON)': ['json'], 'All files': ['*'] };
 
 /** For an .npz holding several IQ arrays, asks which to show, the one viewed last first (dismissing it shows that one).
@@ -66,6 +72,92 @@ class IqEditorProvider {
     this.pool = pool;
     this.active = null; // the IqDocument of the focused viewer (editMetadata command)
     this.documents = new Set(); // IqDocuments with a viewer open
+    // Compare With: recording dataPath -> {other (its dataPath), name, offset (s, by hand; null: worked out), linked, linkZoom}.
+    // A linked pair has an entry each way, the offsets opposite.
+    this.compares = new Map();
+    this.otherDescs = new Map(); // dataPath -> {desc, stamp}: a compared recording not open in a viewer
+  }
+
+  // ---------------------------------------------------------------- Compare With
+
+  /** Compare the focused viewer's recording with another (`uri`, else picked): its spectrum as a second trace, lined up in time
+   *  and absolute frequency (compare.js); optionally opened beside, playheads (and zoom) linked. */
+  async compareWith(uri, doc = this.active) {
+    if (!doc || !doc.desc) { vscode.window.showErrorMessage('RF Toolbench: focus the IQ viewer of the recording to compare first.'); return; }
+    if (!uri) {
+      const picked = await vscode.window.showOpenDialog({ title: `Compare ${path.basename(doc.desc.dataPath)} with`, canSelectMany: false, defaultUri: vscode.Uri.file(path.dirname(doc.desc.dataPath)) });
+      if (!picked) return;
+      uri = picked[0];
+    }
+    let other;
+    try {
+      other = formats.describe(uri.fsPath);
+      if (other.missing.length) throw new Error(`${path.basename(uri.fsPath)}: ${other.missing.join(' and ')} unknown: open it and set them with Metadata… first`);
+    } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: ${e.message}`); return; }
+    if (samePath(other.dataPath, doc.desc.dataPath)) { vscode.window.showErrorMessage('RF Toolbench: that is the recording already shown.'); return; }
+    const how = await vscode.window.showQuickPick([
+      { label: 'Spectrum trace', description: 'its spectrum over this one, at the same time and absolute frequency', mode: 'trace' },
+      { label: 'Open beside, linked playhead', description: 'and the trace in both', mode: 'linked' },
+      { label: 'Open beside, linked playhead and zoom', description: 'moving or zooming one moves the other', mode: 'zoom' },
+    ], { title: `Compare with ${path.basename(other.dataPath)}` });
+    if (!how) return;
+    this.otherDescs.set(runner.norm(other.dataPath), { desc: other, stamp: stampOf(other) });
+    const linked = how.mode !== 'trace', linkZoom = how.mode === 'zoom';
+    this.setCompare(doc.desc.dataPath, { other: other.dataPath, name: path.basename(other.dataPath), offset: null, linked, linkZoom });
+    if (linked) {
+      this.setCompare(other.dataPath, { other: doc.desc.dataPath, name: path.basename(doc.desc.dataPath), offset: null, linked, linkZoom });
+      await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(other.metaPath || other.dataPath), 'rftoolbench.iqViewerOptional', vscode.ViewColumn.Beside);
+    }
+  }
+
+  /** Records (entry null: removes) what recording `dataPath` is compared with and tells its open viewers. */
+  setCompare(dataPath, entry) {
+    if (entry) this.compares.set(runner.norm(dataPath), entry); else this.compares.delete(runner.norm(dataPath));
+    for (const d of this.documents) if (d.desc && samePath(d.desc.dataPath, dataPath)) for (const s of d.sessions) this.applyCompare(d, s);
+  }
+  applyCompare(document, session) {
+    const e = document.desc && this.compares.get(runner.norm(document.desc.dataPath));
+    session.setCompare(e ? { ...e, desc: () => this.describeOther(e.other) } : null);
+  }
+  /** A compared recording's description: its viewer's (kept up to date) if open, else read again when the files changed. */
+  describeOther(dataPath) {
+    for (const d of this.documents) if (d.desc && samePath(d.desc.dataPath, dataPath) && !d.desc.missing.length) return d.desc;
+    const c = this.otherDescs.get(runner.norm(dataPath));
+    if (c && stampOf(c.desc) === c.stamp) return c.desc;
+    const desc = formats.describe(c ? c.desc.metaPath || c.desc.dataPath : dataPath);
+    this.otherDescs.set(runner.norm(dataPath), { desc, stamp: stampOf(desc) });
+    return desc;
+  }
+  /** The webview's Compare messages: clear, set the offset, and the linked playhead / zoom. */
+  async compareMessage(document, msg) {
+    const here = document.desc.dataPath, e = this.compares.get(runner.norm(here));
+    if (!e) return;
+    const back = this.compares.get(runner.norm(e.other)), pair = back && back.linked && samePath(back.other, here);
+    if (msg.type === 'compareClear') {
+      this.setCompare(here, null);
+      if (pair) this.setCompare(e.other, null);
+    } else if (msg.type === 'compareOffset') {
+      const v = await vscode.window.showInputBox({
+        title: `Where ${e.name} starts on this recording's time axis`,
+        prompt: 's (negative: before this one starts); empty: work it out again (extraction, core:datetime, or together)',
+        value: e.offset === null ? '' : String(e.offset),
+        validateInput: (t) => (t.trim() === '' || Number.isFinite(Number(t)) ? null : 'a number of seconds'),
+      });
+      if (v === undefined) return;
+      const offset = v.trim() === '' ? null : Number(v);
+      this.setCompare(here, { ...e, offset });
+      if (pair) this.setCompare(e.other, { ...back, offset: offset === null ? null : -offset });
+    } else if (msg.type === 'linkCursor' || msg.type === 'linkView') {
+      if (!pair || (msg.type === 'linkView' && !e.linkZoom)) return;
+      let off;
+      try { off = compare.align(document.desc, this.describeOther(e.other), { offset: e.offset }).offset; } catch { return; }
+      for (const d of this.documents) {
+        if (!d.desc || !samePath(d.desc.dataPath, e.other)) continue;
+        for (const s of d.sessions) {
+          s.post(msg.type === 'linkCursor' ? { type: 'linkTime', t: msg.t - off } : { type: 'linkView', t0: msg.t0 - off, t1: msg.t1 - off, f0: msg.f0, f1: msg.f1 });
+        }
+      }
+    }
   }
 
   /** Explorer command on a candidates file: open the recording it came from with the candidates over it (or show them in its
@@ -188,9 +280,15 @@ class IqEditorProvider {
         saveView: (msg) => (rememberView() ? this.context.workspaceState.update(viewKey(document.desc.key), viewState(msg.state)) : undefined),
         saveMarks: (msg) => this.context.workspaceState.update(`rftoolbench.marks:${document.desc.key}`, { markers: msg.markers, bands: msg.bands, mask: msg.mask || null }),
         error: (msg) => console.error('rftoolbench webview:', msg.message),
+        compareWith: () => this.compareWith(null, document),
+        compareClear: (msg) => this.compareMessage(document, msg),
+        compareOffset: (msg) => this.compareMessage(document, msg),
+        linkCursor: (msg) => this.compareMessage(document, msg),
+        linkView: (msg) => this.compareMessage(document, msg),
       },
     });
     document.sessions.add(session);
+    if (document.desc) this.applyCompare(document, session);
     this.watch(document);
     this.documents.add(document);
     const sub = webview.onDidReceiveMessage((m) => session.handle(m));

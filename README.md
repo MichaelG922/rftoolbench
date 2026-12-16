@@ -329,6 +329,31 @@ page cache).
   spectrum, centred on the frequency you give (negative allowed), with 0 dB at the top of the plot. This shows what the filter would keep.
   Click the green *filter* chip in the viewer to remove it.
 
+## Comparing two recordings
+
+**Compare…** (in the Traces bar), or **RF Toolbench: Compare With Another Recording…**, puts another recording's spectrum
+over this one as a pink trace. Use it for before and after: a filter's input against its output, or yours against a
+reference.
+
+- **Frequency:** absolute. A decimated, shifted output (an extraction, or your DSP's output with its centre in the SigMF) lands
+  where it came from. Outside its band there is no pink trace.
+- **Time:** the trace follows the playhead, at the matching time in the other recording. They are lined up by, in order:
+  - where an extraction came from: extractions record their source and start (`rftoolbench:source`);
+  - both recordings' `core:datetime`, keeping fractions of a microsecond;
+  - their starts, with a note.
+  - Click the **vs** chip to set the offset by hand.
+  - Before the other recording starts, or after it ends, the label says it is not recording at that time.
+- **Levels:**
+  - The trace is in dBFS per bin, at about this spectrum's bin width, so tones compare.
+  - When the other recording is too narrow for bins that wide, the label says how much its noise level differs.
+  - **Live − ref** plots the difference.
+- **Linked viewers:**
+  - **Open beside, linked playhead** opens the other recording beside this one. Moving either playhead (clicking, scrubbing,
+    playing) moves the other, which scrolls to keep it in view.
+  - **…and zoom** links the view too: time span and absolute frequency.
+- **Notes:** recordings that do not overlap in time or frequency get a note saying where each one lies. **✕** stops comparing,
+  in both viewers.
+
 ## How it works
 
 ```
@@ -371,6 +396,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `codegen` | *Copy as code*: offsets for every format; the Python, C and Octave snippets run and checked against the viewer's reader (each skipped if that language is not installed; `RFTB_PYTHON` picks a Python with NumPy) |
 | `runner` | `${output}` and its sidecar, rerun-on-save bindings, and the whole Run tool flow through the editor with a stand-in `vscode` module whose terminal runs the command |
 | `filter` | filter taps parsed from Python, NumPy, C, C++, MATLAB and plain lists (and `.npy`); the response of a moving average and of windowed-sinc low-passes against closed forms and the exact response (within 0.1 dB); complex taps; the panel and overlay through the `vscode` stand-in |
+| `compare` | an extraction (decimated, shifted) lines up with its source: the tone at the same absolute frequency and level, the burst at the same time; alignment by extraction, start times (sub-millisecond) or by hand; recordings that do not overlap; the command, linked playhead and zoom, offset, stopping |
 | `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |
