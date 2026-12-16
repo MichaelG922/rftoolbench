@@ -5,6 +5,8 @@
 ### Added
 - **Copy as code** (selection panel, **C**): Python / NumPy, C or MATLAB / Octave that loads exactly the box's samples, scaled
   as the viewer shows them, with the box centre mixed to 0 Hz. (#3)
+- **Run tool: `${output}` and rerun on save.** A tool can write a result to `${output}`, which opens beside the recording and
+  reloads on every run. *Rerun on save* reruns the tool on the box whenever you save your script, shown in the status bar. (#8)
 - **Auto-reload:** an open recording refreshes in place when its file, `.sigmf-meta` or sidecar changes on disk, keeping the
   view, selection and markers (restored if a slow rewrite passes through a shorter file). SigMF annotations follow the meta file;
   a scan in progress carries on. A growing capture updates every 2 s, and the view follows its end (`rftoolbench.autoReload`). (#1)

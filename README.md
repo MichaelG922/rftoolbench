@@ -139,12 +139,24 @@ number of samples opens with a note suggesting the datatype may be wrong.
     ```json
     "rftoolbench.tools": [
       { "name": "inspectrum", "command": "inspectrum -r ${rate} ${data}" },
-      { "name": "my decoder", "command": "python3 ~/decode.py ${meta} --centre ${frequency}" }
+      { "name": "my decoder", "command": "python3 ~/decode.py ${meta} --centre ${frequency}" },
+      { "name": "my filter", "command": "python3 ~/filt.py ${data} ${output}", "output": "cf32" }
     ]
     ```
     The box is extracted to a temporary SigMF (cf32_le at the decimated rate) and the command runs in a terminal there.
     Placeholders, each quoted for your terminal's shell (POSIX, PowerShell or cmd), so write them bare, never inside quotes of your own: `${meta}`, `${data}`, `${base}`, `${rate}`, `${frequency}`, `${bandwidth}`,
-    `${start}`, `${end}`, `${recording}`. The setting is user-only: a workspace's settings cannot add commands.
+    `${start}`, `${end}`, `${recording}`, `${output}`. The setting is user-only: a workspace's settings cannot add commands.
+    - **`${output}`** is a path for your tool to write a result to. Its type comes from the entry's `output` (default `cf32`;
+      also `cs16`, `cs8`, `cu8`, `npy`, `wav`, `sigmf-meta`…).
+      - **Opening:** once written, the result opens beside the recording, and each later run reloads it in place.
+      - **Raw results** get a sidecar with the box's rate and centre, so they open ready to view. A tool that changes the rate
+        can write its own `${output}.meta.json`.
+    - **Rerun on save:** after a run, *Rerun on save* binds the tool, the box and the recording to a file you pick (your
+      script), or to any file you save.
+      - **Each save** reruns it in the same terminal. The extraction is reused while the recording is unchanged.
+      - **Stopping:** the status bar shows the binding; click it (or run **RF Toolbench: Stop Rerunning the Tool on Save**) to
+        stop.
+      - **Edit, save, look:** with `${output}` and auto-reload, the result redraws after every save.
   - *Listen* (or **A**) demodulates the box as FM, AM, USB or LSB and plays it as audio, from the playhead if it is inside
     the box; the playhead follows what you hear. The box's width is the receiver bandwidth: for USB / LSB put the box's
     lower / upper edge on the suppressed carrier. Levels are automatic (slow AGC). **A** or **Esc** stops.
@@ -313,6 +325,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `util`, `datatypes` | SI parsing / formatting; every sample datatype, both byte orders, aligned and unaligned |
 | `formats`, `formats_edge` | SigMF, `.sdriq`, WAV / RF64, raw, sidecars, file-name metadata, and broken or odd files |
 | `codegen` | *Copy as code*: offsets for every format; the Python, C and Octave snippets run and checked against the viewer's reader (each skipped if that language is not installed; `RFTB_PYTHON` picks a Python with NumPy) |
+| `runner` | `${output}` and its sidecar, rerun-on-save bindings, and the whole Run tool flow through the editor with a stand-in `vscode` module whose terminal runs the command |
 | `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |

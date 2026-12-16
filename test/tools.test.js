@@ -51,7 +51,14 @@ test('validateTools keeps good entries and explains bad ones', () => {
 test('variables from an extraction', () => {
   const v = variables({ meta_path: '/o/x.sigmf-meta', data_path: '/o/x.sigmf-data', sample_rate_hz: 25e3 },
     { frequency_hz: 1e8, bandwidth_hz: 1e4, start_time_s: 0.1, end_time_s: 0.2 }, { dataPath: '/r/rec.cf32' });
-  assert.deepStrictEqual(v, { meta: '/o/x.sigmf-meta', data: '/o/x.sigmf-data', base: '/o/x', rate: 25e3, frequency: 1e8, bandwidth: 1e4, start: 0.1, end: 0.2, recording: '/r/rec.cf32' });
+  assert.deepStrictEqual(v, { output: '', meta: '/o/x.sigmf-meta', data: '/o/x.sigmf-data', base: '/o/x', rate: 25e3, frequency: 1e8, bandwidth: 1e4, start: 0.1, end: 0.2, recording: '/r/rec.cf32' });
+  assert.strictEqual(variables({ meta_path: '/o/x.sigmf-meta' }, {}, {}, '/o/output.npy').output, '/o/output.npy');
+});
+
+test('validateTools: an output type the viewer can open, normalised; anything else refused', () => {
+  const { tools: ok, problems } = validateTools([{ name: 'a', command: 'x ${output}', output: '.NPY' }, { name: 'b', command: 'y' }, { name: 'c', command: 'z', output: 'exe' }]);
+  assert.deepStrictEqual(ok, [{ name: 'a', command: 'x ${output}', output: 'npy' }, { name: 'b', command: 'y' }]);
+  assert.ok(/"c": output must be one of cf32/.test(problems[0]), problems[0]);
 });
 
 test('cleanTemp removes only old tool folders', () => {

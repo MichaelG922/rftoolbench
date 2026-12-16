@@ -10,6 +10,7 @@ const vscode = require('vscode');
 const formats = require('./iq/formats');
 const numpy = require('./iq/numpy');
 const { RecordingWatcher, watchedPaths } = require('./watch');
+const runner = require('./runner');
 const { parseDatatype } = require('./iq/datatypes');
 const { ViewerSession, viewerHtml, errorHtml, viewState } = require('./session');
 const { parseSi, formatHz } = require('./util');
@@ -315,26 +316,86 @@ class IqEditorProvider {
     try { // a typo in a placeholder: say so before spending an extraction on it
       tools.expand(tool.command, Object.fromEntries(Object.keys(tools.PLACEHOLDERS).map((k) => [k, ''])));
     } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: ${tool.name}: ${e.message}`); return; }
-    const { desc, options } = this.extractSetup(document);
     tools.cleanTemp(os.tmpdir());
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), tools.TEMP_PREFIX));
-    const outputBase = path.join(dir, extract.defaultStem(desc, candidate));
-    let done, command;
+    const run = { document, candidate, tool, dir: fs.mkdtempSync(path.join(os.tmpdir(), tools.TEMP_PREFIX)), desc: null, done: null, terminal: null };
+    if (!(await this.launchTool(run))) { fs.rmSync(run.dir, { recursive: true, force: true }); return; }
+    // one-off runs watch for their output for a while; a rerun-on-save binding keeps watching until it stops
+    if (run.outWatcher) run.expire = setTimeout(() => { if (this.rerun?.run !== run) this.stopOutput(run); }, 30 * 60 * 1000);
+    const choice = await vscode.window.showInformationMessage(
+      `RF Toolbench: ${tool.name} is running in the terminal${run.outWatcher ? '; its ${output} opens here when it is written' : ''}.`, 'Rerun on save');
+    if (choice) await this.bindRerun(run);
+  }
+
+  /** Runs `run` ({document, candidate, tool, dir}): extracts the box (again only when the recording changed since), fills in
+   *  the placeholders and sends the command to the run's terminal (a new one if it was closed). -> false on failure. */
+  async launchTool(run) {
+    const { desc, options } = this.extractSetup(run.document);
     try {
-      done = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Preparing the box for ${tool.name}`, cancellable: true }, (progress, token) => {
-        const abort = new AbortController();
-        token.onCancellationRequested(() => abort.abort());
-        return extract.runExtraction({ desc, candidate, options: options(null), outputBase, signal: abort.signal });
-      });
-      command = tools.expand(tool.command, tools.variables(done, candidate, desc), tools.shellKind(vscode.env.shell));
+      if (!run.done || run.desc !== desc) {
+        const outputBase = path.join(run.dir, extract.defaultStem(desc, run.candidate));
+        run.done = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Preparing the box for ${run.tool.name}`, cancellable: true }, (progress, token) => {
+          const abort = new AbortController();
+          token.onCancellationRequested(() => abort.abort());
+          return extract.runExtraction({ desc, candidate: run.candidate, options: options(null), outputBase, signal: abort.signal });
+        });
+        run.desc = desc;
+      }
+      const output = runner.outputPath(run.dir, run.tool), usesOutput = /\$\{output\}/.test(run.tool.command);
+      if (usesOutput) runner.prepareOutput(output, run.done, run.candidate);
+      const command = tools.expand(run.tool.command, tools.variables(run.done, run.candidate, desc, output), tools.shellKind(vscode.env.shell));
+      if (usesOutput) this.watchOutput(run, output);
+      const now = new Date();
+      fs.utimesSync(run.dir, now, now); // in use: tools.cleanTemp removes folders untouched for a day
+      if (!run.terminal || run.terminal.exitStatus !== undefined) run.terminal = vscode.window.createTerminal({ name: `RF Toolbench: ${run.tool.name}`, cwd: run.dir });
+      run.terminal.show(true);
+      run.terminal.sendText(command);
+      return true;
     } catch (e) {
-      fs.rmSync(dir, { recursive: true, force: true });
-      if (e.message !== 'cancelled') vscode.window.showErrorMessage(`RF Toolbench: ${tool.name}: ${e.message}`);
-      return;
+      if (e.message !== 'cancelled') vscode.window.showErrorMessage(`RF Toolbench: ${run.tool.name}: ${e.message}`);
+      return false;
     }
-    const term = vscode.window.createTerminal({ name: `RF Toolbench: ${tool.name}`, cwd: dir });
-    term.show();
-    term.sendText(command);
+  }
+
+  /** Opens the tool's ${output} beside the recording once it is written; later writes reload it (auto-reload). */
+  watchOutput(run, output) {
+    if (run.outWatcher) return;
+    run.outWatcher = new RecordingWatcher([output], () => {
+      if (!fs.existsSync(output) || [...this.documents].some((d) => d.uri.fsPath === output)) return;
+      vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(output), 'rftoolbench.iqViewerOptional', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true });
+    });
+  }
+
+  stopOutput(run) {
+    clearTimeout(run.expire);
+    if (run.outWatcher) { run.outWatcher.dispose(); run.outWatcher = null; }
+  }
+
+  /** Reruns `run` whenever a chosen file (or any file) is saved, until stopped from the status bar. One binding at a time. */
+  async bindRerun(run) {
+    const editors = vscode.window.visibleTextEditors.map((e) => e.document);
+    const docs = [...new Set([...editors, ...vscode.workspace.textDocuments])]
+      .filter((d) => d.uri.scheme === 'file' && !d.isUntitled && !d.uri.fsPath.startsWith(run.dir));
+    const items = [
+      ...docs.map((d) => ({ label: path.basename(d.uri.fsPath), description: vscode.workspace.asRelativePath(d.uri), file: d.uri.fsPath })),
+      { label: 'Any file I save', description: 'every save in this window reruns it', file: null },
+    ];
+    const pick = await vscode.window.showQuickPick(items, { title: `Rerun ${run.tool.name} on the box when this file is saved` });
+    if (!pick) return;
+    this.stopRerun();
+    const binding = new runner.SaveBinding({ file: pick.file, ignoreDir: run.dir, rerun: () => this.launchTool(run) });
+    const sub = vscode.workspace.onDidSaveTextDocument((d) => binding.saved(d.uri.fsPath));
+    const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+    item.text = `$(sync) ${run.tool.name} on save`;
+    item.tooltip = `RF Toolbench reruns ${run.tool.name} on the box when ${pick.file ? path.basename(pick.file) : 'any file'} is saved. Click to stop.`;
+    item.command = 'rftoolbench.stopRerun';
+    item.show();
+    this.rerun = { run, binding, dispose: () => { binding.dispose(); sub.dispose(); item.dispose(); this.stopOutput(run); } };
+  }
+
+  stopRerun() {
+    if (!this.rerun) return;
+    this.rerun.dispose();
+    this.rerun = null;
   }
 
   /** rftoolbench.autoReload changed: start or stop watching every open recording. */

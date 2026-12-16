@@ -12,6 +12,7 @@ const PLACEHOLDERS = {
   start: 'the box start (s from the start of the recording)',
   end: 'the box end (s)',
   recording: 'the original recording\'s data file',
+  output: 'a path for the tool to write its result to (extension from the tool\'s "output", default cf32): it opens beside the recording',
 };
 
 /** The shell family of a shell path (vscode.env.shell): 'powershell', 'cmd' or 'posix'. An unknown shell on Windows is taken
@@ -60,14 +61,22 @@ function validateTools(list) {
       problems.push(`"${t.name}": leave placeholders unquoted (they are quoted for you)`);
       return;
     }
-    tools.push({ name: t.name.trim(), command: t.command.trim() });
+    if (t.output !== undefined && !OUTPUT_TYPES.includes(String(t.output).toLowerCase().replace(/^\./, ''))) {
+      problems.push(`"${t.name}": output must be one of ${OUTPUT_TYPES.join(', ')}`);
+      return;
+    }
+    tools.push({ name: t.name.trim(), command: t.command.trim(), ...(t.output !== undefined ? { output: String(t.output).toLowerCase().replace(/^\./, '') } : {}) });
   });
   return { tools, problems };
 }
 
-/** Placeholder values for an extraction result `done` of `candidate` from recording `desc`. */
-function variables(done, candidate, desc) {
+/** File types a tool may write to ${output} (those the viewer opens). */
+const OUTPUT_TYPES = ['cf32', 'fc32', 'cfile', 'cs16', 'ci16', 'sc16', 'cs8', 'ci8', 'cu8', 'npy', 'npz', 'wav', 'sigmf-meta'];
+
+/** Placeholder values for an extraction result `done` of `candidate` from recording `desc`; `output`: the ${output} path. */
+function variables(done, candidate, desc, output = '') {
   return {
+    output,
     meta: done.meta_path, data: done.data_path, base: done.meta_path.replace(/\.sigmf-meta$/i, ''), rate: done.sample_rate_hz,
     frequency: candidate.frequency_hz, bandwidth: candidate.bandwidth_hz, start: candidate.start_time_s, end: candidate.end_time_s,
     recording: desc.dataPath,
@@ -92,4 +101,4 @@ function cleanTemp(tmp, now = Date.now()) {
   return removed;
 }
 
-module.exports = { shellKind, quote, expand, validateTools, variables, cleanTemp, PLACEHOLDERS, TEMP_PREFIX };
+module.exports = { shellKind, quote, expand, validateTools, variables, cleanTemp, PLACEHOLDERS, TEMP_PREFIX, OUTPUT_TYPES };

@@ -123,6 +123,11 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "rftoolbench.stopRerun",
+        "title": "Stop Rerunning the Tool on Save",
+        "category": "RF Toolbench"
+      },
+      {
         "command": "rftoolbench.openCandidates",
         "title": "Show Candidates on Their Recording",
         "category": "RF Toolbench"
@@ -249,10 +254,15 @@
               "command": {
                 "type": "string",
                 "description": "Shell command. Placeholders are quoted for you: write them bare, not inside quotes."
+              },
+              "output": {
+                "type": "string",
+                "enum": ["cf32", "fc32", "cfile", "cs16", "ci16", "sc16", "cs8", "ci8", "cu8", "npy", "npz", "wav", "sigmf-meta"],
+                "description": "The file type the command writes to ${output} (default cf32). The result opens beside the recording; a raw one gets a sidecar with the box's rate and centre."
               }
             }
           },
-          "markdownDescription": "External tools for **Run tool…** in the selection panel. The box is extracted to a temporary SigMF (cf32_le at the decimated rate) and the command runs in a terminal. Placeholders (quoted for your shell: write them bare, not inside quotes): `${meta}`, `${data}`, `${base}`, `${rate}`, `${frequency}`, `${bandwidth}`, `${start}`, `${end}`, `${recording}`. Example: `{\"name\": \"inspectrum\", \"command\": \"inspectrum -r ${rate} ${data}\"}`. User settings only, so a workspace cannot add commands."
+          "markdownDescription": "External tools for **Run tool…** in the selection panel. The box is extracted to a temporary SigMF (cf32_le at the decimated rate) and the command runs in a terminal. Placeholders (quoted for your shell: write them bare, not inside quotes): `${meta}`, `${data}`, `${base}`, `${rate}`, `${frequency}`, `${bandwidth}`, `${start}`, `${end}`, `${recording}`, and `${output}`: a path to write a result to (type from the entry's `output`, default cf32), opened beside the recording and reloaded on each run. After a run, *Rerun on save* reruns it whenever you save a chosen file. Example: `{\"name\": \"inspectrum\", \"command\": \"inspectrum -r ${rate} ${data}\"}`. User settings only, so a workspace cannot add commands."
         }
       }
     }
