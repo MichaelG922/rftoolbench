@@ -5,14 +5,14 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { outputPath, prepareOutput, SaveBinding } = require('../src/runner');
+const { outputPath, prepareOutput, outputFiles, SaveBinding, samePath, inside, norm } = require('../src/runner');
 const { describe } = require('../src/iq/formats');
-const { tmpdir, tones, encode } = require('./fixtures');
+const { tmpdir, tones, encode, npy } = require('./fixtures');
 const stubs = require('./vscode-stub');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('outputPath and prepareOutput: a raw output gets a sidecar with the box rate and centre, others none', () => {
+test('outputPath and prepareOutput: the output opens with the box rate and centre; a sidecar the tool wrote is kept', () => {
   const dir = tmpdir();
   assert.strictEqual(outputPath(dir, { name: 't' }), path.join(dir, 'output.cf32'));
   assert.strictEqual(outputPath(dir, { output: 'npy' }), path.join(dir, 'output.npy'));
@@ -20,14 +20,31 @@ test('outputPath and prepareOutput: a raw output gets a sidecar with the box rat
   const side = prepareOutput(out, { sample_rate_hz: 25e3 }, { frequency_hz: 433.92e6 });
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(side, 'utf8')), { sample_rate_hz: 25e3, center_frequency_hz: 433.92e6 });
   fs.writeFileSync(out, encode(tones(100, 25e3, [{ f: 1e3, amp: 0.5 }]), 'ci16_le'));
-  const d = describe(out);
-  assert.strictEqual(d.sampleRate, 25e3);
-  assert.strictEqual(d.centerFreq, 433.92e6);
+  let d = describe(out);
+  assert.ok(d.sampleRate === 25e3 && d.centerFreq === 433.92e6 && !d.missing.length);
+  prepareOutput(out, { sample_rate_hz: 50e3 }, { frequency_hz: 1e8 });
+  assert.strictEqual(describe(out).sampleRate, 50e3, 'ours is rewritten each run (the recording may have changed)');
   fs.writeFileSync(side, JSON.stringify({ sample_rate_hz: 5e3 }));
   prepareOutput(out, { sample_rate_hz: 25e3 }, { frequency_hz: 1 });
-  assert.strictEqual(JSON.parse(fs.readFileSync(side, 'utf8')).sample_rate_hz, 5e3, 'a sidecar the tool wrote is kept');
-  assert.strictEqual(prepareOutput(outputPath(dir, { output: 'npy' }), { sample_rate_hz: 1 }, { frequency_hz: 1 }), null);
+  assert.strictEqual(JSON.parse(fs.readFileSync(side, 'utf8')).sample_rate_hz, 5e3, 'one the tool wrote is kept');
+  // .npy: rate and centre (it would otherwise ask for the rate)
+  const n = outputPath(dir, { output: 'npy' });
+  prepareOutput(n, { sample_rate_hz: 25e3 }, { frequency_hz: 7e6 });
+  fs.writeFileSync(n, npy('<c8', [64], new Float32Array(128)));
+  d = describe(n);
+  assert.ok(d.sampleRate === 25e3 && d.centerFreq === 7e6 && !d.missing.length, JSON.stringify(d.missing));
+  // WAV: the centre only (its header has the rate)
+  const w = outputPath(dir, { output: 'wav' });
+  prepareOutput(w, { sample_rate_hz: 25e3 }, { frequency_hz: 7e6 });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${w}.meta.json`, 'utf8')), { center_frequency_hz: 7e6 });
   assert.strictEqual(prepareOutput(outputPath(dir, { output: 'sigmf-meta' }), { sample_rate_hz: 1 }, { frequency_hz: 1 }), null);
+  assert.deepStrictEqual(outputFiles(path.join(dir, 'output.sigmf-meta')), [path.join(dir, 'output.sigmf-meta'), path.join(dir, 'output.sigmf-data')]);
+});
+
+test('paths compare case-folded on Windows, exactly elsewhere', () => {
+  assert.strictEqual(norm('C:\\Users\\x\\AppData\\Local\\Temp\\a', true), norm('c:\\users\\x\\appdata\\local\\temp\\a', true));
+  assert.notStrictEqual(norm('/tmp/A', false), norm('/tmp/a', false));
+  assert.ok(inside('/tmp/run/output.cf32', '/tmp/run') && !inside('/tmp/run2/x', '/tmp/run') && samePath('/tmp/a/../b', '/tmp/b'));
 });
 
 test('SaveBinding: which saves count, debounced to one rerun, never two at once, stopped by dispose', async () => {
@@ -108,4 +125,87 @@ test('editor: Run tool writes ${output}, opens it beside the recording, and reru
   stub.save(script);
   await sleep(600);
   assert.strictEqual(stub.log.sent.length, 3, 'stopped');
+});
+
+// ---- regressions found in review ----
+
+/** The editor against the stub, a recording, and a tool; -> {stub, provider, document, rec, dir, extractions()}. */
+function harness(t, { tool, autoReload = true } = {}) {
+  const stub = stubs.create(), uninstall = stubs.install(stub);
+  for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k];
+  const { IqEditorProvider } = require('../src/editor');
+  const extract = require('../src/extract');
+  const { Pool } = require('../src/dsp/pool');
+  const pool = new Pool(1);
+  const dir = tmpdir(), rec = path.join(dir, 'rec_100.0000MHz_1Msps.cf32');
+  fs.writeFileSync(rec, encode(tones(1 << 16, 1e6, [{ f: 100e3, amp: 0.5 }]), 'cf32_le'));
+  stub.settings.tools = [tool];
+  stub.settings.autoReload = autoReload;
+  const provider = new IqEditorProvider({ workspaceState: stubs.memento(), globalState: stubs.memento(), extensionUri: stub.vscode.Uri.file('/ext') }, pool);
+  const document = { uri: stub.vscode.Uri.file(rec), desc: describe(rec), sessions: new Set() };
+  let n = 0;
+  const real = extract.runExtraction;
+  extract.runExtraction = (...a) => { n++; return real(...a); };
+  t.after(() => { extract.runExtraction = real; provider.dispose(); pool.dispose(); uninstall(); });
+  return { stub, provider, document, rec, dir, extractions: () => n };
+}
+const BOX = { frequency_hz: 100.1e6, bandwidth_hz: 20e3, start_time_s: 0.01, end_time_s: 0.05 };
+
+test('a SigMF output opens only once both of its files are written', async (t) => {
+  const h = harness(t, { tool: { name: 'sigmf', command: 'cp ${meta} ${output}; (sleep 1.5; cp ${data} "$(dirname ${output})/output.sigmf-data") >/dev/null 2>&1 &', output: 'sigmf-meta' } });
+  h.stub.answers.info.push(undefined);
+  await h.provider.runTool(h.document, BOX);
+  await sleep(1300);
+  assert.ok(!h.stub.log.commands.some((c) => c[0] === 'vscode.openWith'), 'not before the data file exists');
+  await sleep(2200);
+  const open = h.stub.log.commands.filter((c) => c[0] === 'vscode.openWith');
+  assert.strictEqual(open.length, 1);
+  assert.ok(/output\.sigmf-meta$/.test(open[0][1].fsPath));
+});
+
+test('a binding survives its temp folder being removed, and notices a rewritten recording without auto-reload', async (t) => {
+  const h = harness(t, { tool: { name: 'copy', command: 'cp ${data} ${output}' }, autoReload: false });
+  const script = path.join(h.dir, 'tool.py');
+  fs.writeFileSync(script, '');
+  h.stub.vscode.workspace.textDocuments = [h.stub.textDocument(script)];
+  h.stub.answers.info.push('Rerun on save');
+  h.stub.answers.quickPick.push((items) => items.find((i) => i.file === path.resolve(script)));
+  await h.provider.runTool(h.document, BOX);
+  assert.strictEqual(h.extractions(), 1);
+  const runDir = path.dirname(h.stub.log.sent[0].split(' ').pop());
+  fs.rmSync(runDir, { recursive: true, force: true }); // as tools.cleanTemp does to a folder idle for a day
+  h.stub.save(script);
+  await sleep(800);
+  assert.deepStrictEqual(h.stub.log.error, []);
+  assert.strictEqual(h.extractions(), 2, 'extracted again into a recreated folder');
+  assert.ok(fs.existsSync(path.join(runDir, 'output.cf32')), 'and the tool ran');
+  // the recording is rewritten; nothing reloads it (auto-reload off), yet the rerun must not use the old extraction
+  await sleep(20);
+  fs.writeFileSync(h.rec, encode(tones(1 << 16, 1e6, [{ f: 120e3, amp: 0.5 }]), 'cf32_le'));
+  h.stub.save(script);
+  await sleep(800);
+  assert.strictEqual(h.extractions(), 3, 'a rewritten recording is extracted again');
+  h.stub.save(script);
+  await sleep(800);
+  assert.strictEqual(h.extractions(), 3, 'an unchanged one is not');
+  assert.strictEqual(h.stub.log.sent.length, 4);
+  const names = new Set(h.stub.log.sent.map((c) => c.split(' ')[1]));
+  assert.strictEqual(names.size, 3, 'each extraction has its own name, so a tool still reading the last is not disturbed');
+});
+
+test('a failed first run leaves nothing behind; a placeholder the shell cannot take fails before extracting', async (t) => {
+  const h = harness(t, { tool: { name: 'bad', command: 'true ${nope}' } });
+  await h.provider.runTool(h.document, BOX);
+  assert.ok(/unknown placeholder/.test(h.stub.log.error[0]));
+  assert.strictEqual(h.extractions(), 0);
+  h.stub.vscode.env.shell = 'C:\\Windows\\System32\\cmd.exe';
+  h.stub.settings.tools = [{ name: 'p', command: 'echo ${output}' }];
+  const os = require('os'), real = os.tmpdir;
+  const odd = fs.mkdtempSync(path.join(real(), '100%-'));
+  os.tmpdir = () => odd;
+  t.after(() => { os.tmpdir = real; });
+  await h.provider.runTool(h.document, BOX);
+  assert.ok(/cmd\.exe/.test(h.stub.log.error[1]), h.stub.log.error[1]);
+  assert.strictEqual(h.extractions(), 0, 'refused before extracting');
+  assert.deepStrictEqual(fs.readdirSync(odd), [], 'its folder removed');
 });

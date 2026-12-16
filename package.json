@@ -151,6 +151,10 @@
           "when": "false"
         },
         {
+          "command": "rftoolbench.stopRerun",
+          "when": "rftoolbench.rerunBound"
+        },
+        {
           "command": "rftoolbench.editMetadata",
           "when": "activeCustomEditorId == rftoolbench.iqViewer || activeCustomEditorId == rftoolbench.iqViewerOptional"
         }

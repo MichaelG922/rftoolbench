@@ -149,11 +149,17 @@ number of samples opens with a note suggesting the datatype may be wrong.
     - **`${output}`** is a path for your tool to write a result to. Its type comes from the entry's `output` (default `cf32`;
       also `cs16`, `cs8`, `cu8`, `npy`, `wav`, `sigmf-meta`…).
       - **Opening:** once written, the result opens beside the recording, and each later run reloads it in place.
-      - **Raw results** get a sidecar with the box's rate and centre, so they open ready to view. A tool that changes the rate
-        can write its own `${output}.meta.json`.
+      - **Metadata:** raw, `.npy` and `.npz` results get a sidecar with the box's rate and centre (a WAV the centre), so they
+        open ready to view. A tool that changes the rate can write its own `${output}.meta.json`, which is then left alone.
+      - **SigMF:** with `"output": "sigmf-meta"` the tool writes `${output}` and the matching `.sigmf-data` beside it; the
+        pair opens once both are there.
+      - **Waiting:** a one-off run waits 30 minutes for its result; a bound one (below) waits as long as it is bound.
     - **Rerun on save:** after a run, *Rerun on save* binds the tool, the box and the recording to a file you pick (your
       script), or to any file you save.
-      - **Each save** reruns it in the same terminal. The extraction is reused while the recording is unchanged.
+      - **Each save** reruns it in the same terminal. The extraction is reused while the recording file is unchanged, and
+        made again (under a new name, so a run still reading the last is not disturbed) when it changes.
+      - **The terminal** runs commands one after another: a save while the tool is still running queues the rerun behind
+        it. A tool that waits (a GUI, a prompt) holds up the reruns until it exits.
       - **Stopping:** the status bar shows the binding; click it (or run **RF Toolbench: Stop Rerunning the Tool on Save**) to
         stop.
       - **Edit, save, look:** with `${output}` and auto-reload, the result redraws after every save.
