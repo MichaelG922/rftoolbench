@@ -22,7 +22,7 @@
     rangeBinHz: saved.rangeBinHz ?? null,
     speed: saved.speed || 1, colormapChosen: !!saved.colormapChosen, follow: true, peakHold: false, avgTrace: true,
     liveTrace: true, minHold: false, avgDepth: saved.avgDepth || 8, refDiff: false, maskEdit: false, helpSeen: !!saved.helpSeen,
-    persist: !!saved.persist, occupancy: false,
+    persist: !!saved.persist, occupancy: false, codeLang: saved.codeLang || 'python',
   };
   let lut = null;
   let view = null; // {t0, t1, f0, f1}: seconds from start, Hz relative to the centre frequency
@@ -105,7 +105,7 @@
     vscode.setState({
       fileName: info && info.fileName, view, t: play.t, fft: ui.fft, window: ui.window, detail: ui.detail, rowmode: ui.rowmode,
       colormap: ui.colormap, colormapChosen: ui.colormapChosen, dbMin: ui.dbMin, dbMax: ui.dbMax, rangeBinHz: ui.rangeBinHz, speed: ui.speed,
-      timeAxis: ui.timeAxis, overview: ui.overview, avgDepth: ui.avgDepth, helpSeen: ui.helpSeen, persist: ui.persist,
+      timeAxis: ui.timeAxis, overview: ui.overview, avgDepth: ui.avgDepth, helpSeen: ui.helpSeen, persist: ui.persist, codeLang: ui.codeLang,
     });
   }
 
@@ -1580,6 +1580,7 @@
       case 'f': $('follow').checked = ui.follow = !ui.follow; break;
       case 'x': extractSelection(); break;
       case 'e': runTool(); break;
+      case 'c': copyCode(ui.codeLang); break;
       case 'a': if (audio.active) stopListening(); else startListening(); break;
     }
   });
@@ -1655,6 +1656,13 @@
   $('selcopy').addEventListener('click', () => { if (sel) vscode.postMessage({ type: 'copy', what: 'candidate', text: JSON.stringify(candidate(), null, 2) }); });
   $('selclear').addEventListener('click', () => { sel = null; showSelection(); });
   const extractSelection = () => { if (sel) vscode.postMessage({ type: 'extract', candidate: candidate() }); };
+  /** Code that loads the box's samples (src/codegen.js), copied by the host; C repeats the language chosen last. */
+  function copyCode(lang) {
+    if (!sel || !lang) return;
+    ui.codeLang = lang; persist();
+    vscode.postMessage({ type: 'copyCode', lang, box: { t0: sel.t0, t1: sel.t1, f0: sel.f0, f1: sel.f1 } });
+  }
+  $('selcode').addEventListener('change', (e) => { copyCode(e.target.value); e.target.value = ''; });
   $('seltd').addEventListener('click', () => openTimeDomain());
   function showLabelInput() { $('labelrow').hidden = false; $('labeltext').value = ''; $('labeltext').focus(); }
   function addBandFromSelection() {

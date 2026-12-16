@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- **Copy as code** (selection panel, **C**): Python / NumPy, C or MATLAB / Octave that loads exactly the box's samples, scaled
+  as the viewer shows them, with the box centre mixed to 0 Hz. (#3)
 - **NumPy `.npy` / `.npz` files** open in the viewer, read in place:
   - complex arrays, or real `(N, 2)` I/Q pairs;
   - for an `.npz`, a choice of array, with the sample rate and centre frequency taken from scalars saved beside it

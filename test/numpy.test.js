@@ -5,60 +5,10 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const zlib = require('zlib');
 const { describe, workerView } = require('../src/iq/formats');
 const { parseHeader, npyDatatype, npzContents } = require('../src/iq/numpy');
 const { SampleReader } = require('../src/iq/reader');
-const { tmpdir } = require('./fixtures');
-
-/** An .npy: header dict padded so the data starts on a 64-byte boundary, as NumPy writes it. */
-function npy(descr, shape, data, { version = 1, fortran = false } = {}) {
-  const dict = `{'descr': '${descr}', 'fortran_order': ${fortran ? 'True' : 'False'}, 'shape': (${shape.join(', ')}${shape.length === 1 ? ',' : ''}), }`;
-  const pre = version === 1 ? 10 : 12;
-  const total = Math.ceil((pre + dict.length + 1) / 64) * 64, hlen = total - pre;
-  const head = Buffer.alloc(total, 0x20);
-  Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, version, 0]).copy(head);
-  if (version === 1) head.writeUInt16LE(hlen, 8); else head.writeUInt32LE(hlen, 8);
-  head.write(dict, pre, 'latin1');
-  head[total - 1] = 0x0a;
-  return Buffer.concat([head, Buffer.from(data.buffer, data.byteOffset, data.byteLength)]);
-}
-
-/** A zip of `members` {name: Buffer}; `deflate` lists members to compress; `zip64` writes the zip64 end records and extra fields. */
-function zip(members, { deflate = [], zip64 = false } = {}) {
-  const locals = [], central = [];
-  let offset = 0;
-  for (const [name, raw] of Object.entries(members)) {
-    const data = deflate.includes(name) ? zlib.deflateRawSync(raw) : raw, method = deflate.includes(name) ? 8 : 0;
-    const crc = zlib.crc32(raw) >>> 0, nameBuf = Buffer.from(name);
-    const lh = Buffer.alloc(30);
-    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(zip64 ? 45 : 20, 4); lh.writeUInt16LE(method, 8); lh.writeUInt32LE(crc, 14);
-    lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nameBuf.length, 26);
-    locals.push(lh, nameBuf, data);
-    const extra = zip64 ? Buffer.alloc(28) : Buffer.alloc(0);
-    if (zip64) { extra.writeUInt16LE(1, 0); extra.writeUInt16LE(24, 2); extra.writeBigUInt64LE(BigInt(raw.length), 4); extra.writeBigUInt64LE(BigInt(data.length), 12); extra.writeBigUInt64LE(BigInt(offset), 20); }
-    const ch = Buffer.alloc(46);
-    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(45, 4); ch.writeUInt16LE(45, 6); ch.writeUInt16LE(method, 10); ch.writeUInt32LE(crc, 16);
-    ch.writeUInt32LE(zip64 ? 0xffffffff : data.length, 20); ch.writeUInt32LE(zip64 ? 0xffffffff : raw.length, 24);
-    ch.writeUInt16LE(nameBuf.length, 28); ch.writeUInt16LE(extra.length, 30); ch.writeUInt32LE(zip64 ? 0xffffffff : offset, 42);
-    central.push(ch, nameBuf, extra);
-    offset += 30 + nameBuf.length + data.length;
-  }
-  const cd = Buffer.concat(central), count = Object.keys(members).length, tail = [];
-  if (zip64) {
-    const e64 = Buffer.alloc(56);
-    e64.writeUInt32LE(0x06064b50, 0); e64.writeBigUInt64LE(44n, 4); e64.writeBigUInt64LE(BigInt(count), 24); e64.writeBigUInt64LE(BigInt(count), 32);
-    e64.writeBigUInt64LE(BigInt(cd.length), 40); e64.writeBigUInt64LE(BigInt(offset), 48);
-    const loc = Buffer.alloc(20);
-    loc.writeUInt32LE(0x07064b50, 0); loc.writeBigUInt64LE(BigInt(offset + cd.length), 8); loc.writeUInt32LE(1, 16);
-    tail.push(e64, loc);
-  }
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(zip64 ? 0xffff : count, 8); eocd.writeUInt16LE(zip64 ? 0xffff : count, 10);
-  eocd.writeUInt32LE(zip64 ? 0xffffffff : cd.length, 12); eocd.writeUInt32LE(zip64 ? 0xffffffff : offset, 16);
-  return Buffer.concat([...locals, cd, ...tail, eocd]);
-}
+const { tmpdir, npy, zip } = require('./fixtures');
 
 const N = 1000;
 const iq = (k) => [Math.cos(k / 7), Math.sin(k / 7) * 0.5];

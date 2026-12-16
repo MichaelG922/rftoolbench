@@ -143,6 +143,14 @@ number of samples opens with a note suggesting the datatype may be wrong.
   - *Extract…* (or **X**) channelizes the box out to its own file. See *Extracting signals* below.
   - *Copy candidate* copies the box as a candidates-file entry (absolute `frequency_hz`, `bandwidth_hz`, `start_time_s`,
     `end_time_s`; see [Candidates file format](#candidates-file-format)), ready to paste into a list of your own.
+  - *Copy as code…* (or **C**, which repeats the language used last) copies code that loads exactly the box's samples:
+    - **Languages:** Python / NumPy, C, or MATLAB / Octave.
+    - **What the code does:** it reads the same bytes the viewer does, at the box's byte offset in the data file. Integers are
+      scaled to full scale as shown here. The box centre is then mixed to 0 Hz, and comments give the rate and frequency span.
+    - **NumPy recordings** use `np.load` (memory-mapped for `.npy`). Every other format uses `np.fromfile`, `fread` or
+      `fseeko`, with the byte order handled.
+    - **Checked by the tests:** the generated code is run in Python, C and Octave, and its output matched against the viewer
+      for every sample format.
 - **Colour:** the default map is *nightfire*. It runs from a navy noise floor through blue, purple, crimson, red and orange to
   gold, so the noise stays dark and signals burn bright. A dB colour bar sits right of the waterfall. turbo, viridis, inferno and gray are in the menu; `rftoolbench.colormap` sets the default.
 - **Spectrum traces** (the *Traces* row):
@@ -294,6 +302,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 |---|---|
 | `util`, `datatypes` | SI parsing / formatting; every sample datatype, both byte orders, aligned and unaligned |
 | `formats`, `formats_edge` | SigMF, `.sdriq`, WAV / RF64, raw, sidecars, file-name metadata, and broken or odd files |
+| `codegen` | *Copy as code*: offsets for every format; the Python, C and Octave snippets run and checked against the viewer's reader (each skipped if that language is not installed; `RFTB_PYTHON` picks a Python with NumPy) |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |
 | `demod` | FM, AM, USB, LSB demodulation of known tones; sideband rejection; audio made in chunks matching audio made whole |
