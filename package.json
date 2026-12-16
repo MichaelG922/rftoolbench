@@ -35,6 +35,9 @@
   "extensionKind": [
     "workspace"
   ],
+  "bin": {
+    "rftoolbench": "bin/rftoolbench.js"
+  },
   "activationEvents": [],
   "contributes": {
     "customEditors": [

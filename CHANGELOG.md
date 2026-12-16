@@ -6,6 +6,8 @@
 - **Compare With Another Recording:** its spectrum as a second trace, lined up in absolute frequency and in time (by the
   extraction's recorded origin, `core:datetime`, or an offset). It can also open beside this one with the playhead, and
   optionally the zoom, linked. Extractions now record where in their source they start (`rftoolbench:source`). (#4)
+- **Command line:** `rftoolbench render` writes a deterministic spectrogram / spectrum PNG, and `rftoolbench measure` prints the
+  box measurements and Time / IQ estimates as JSON. Both use the viewer's DSP code. (#11)
 - **Generate Test Signal:** a SigMF recording from a JSON recipe of tones, chirps, noise and PSK / QAM / FSK / OOK bursts, each
   annotated with its true parameters. It has a seed for byte-identical output, and `tools/synth.js` runs it from the command
   line. (#6)

@@ -413,6 +413,31 @@ reference.
 - **Errors:** unknown fields and impossible values (a signal outside the band, a burst past the end) are refused, with the
   reason.
 
+## Command line
+
+`bin/rftoolbench.js` (`npx rftoolbench` in a checkout) renders and measures with the viewer's own DSP code. Use it in CI,
+reports, or tests of DSP code that check its output against stored values.
+
+```sh
+rftoolbench render  capture.sigmf-meta --time 0.1:0.4 --freq 433.8M:434.1M --out burst.png
+rftoolbench render  capture.sigmf-meta --kind spectrum --offset -200k:200k --range -100:-20 --out spectrum.png
+rftoolbench measure capture.sigmf-meta --time 0.1:0.4 --offset 50k:150k > burst.json
+rftoolbench measure raw.bin --datatype ci16_le --sample-rate 2.4M --center 100M
+```
+
+- **The box:** `--time T0:T1` (s), and `--freq LO:HI` (absolute Hz) or `--offset LO:HI` (from the centre). The default is the
+  whole recording. SI suffixes work (`2.4M`, `500k`).
+- **`render`** writes a PNG and prints its details (range, FFT size) as JSON.
+  - **What:** a spectrogram (time downward, as in the viewer) or the box's average spectrum (`--kind spectrum`).
+  - **Options:** `--width` / `--height` (pixels), `--fft auto|N`, `--window`, `--colormap`, `--range LO:HI` (dBFS; automatic by
+    default).
+  - **Deterministic:** the same input and options give the same bytes.
+- **`measure`** prints JSON.
+  - **The selection panel's measurements:** channel power, peak, noise floor and density, C/N, occupied bandwidth.
+  - **Time / IQ's estimates:** symbol rate, CCDF / PAPR, and the x², x⁴, x⁸ carrier lines.
+  - **The same numbers as the viewer,** because they come from the same functions. `--no-time-domain` skips the Time / IQ part.
+- **Metadata:** `--sample-rate`, `--center`, `--datatype` and `--member` give what a file lacks, as in the dev server.
+
 ## How it works
 
 ```
@@ -457,6 +482,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `filter` | filter taps parsed from Python, NumPy, C, C++, MATLAB and plain lists (and `.npy`); the response of a moving average and of windowed-sinc low-passes against closed forms and the exact response (within 0.1 dB); complex taps; the panel and overlay through the `vscode` stand-in |
 | `compare` | an extraction (decimated, shifted) lines up with its source: the tone at the same absolute frequency and level, the burst at the same time; alignment by extraction, start times (sub-millisecond) or by hand; recordings that do not overlap; the command, linked playhead and zoom, offset, stopping |
 | `synth` | test signals: each type's SNR, centre and symbol rate measured back from the file (the symbol rate by Time / IQ's estimator, within 1 %), the annotations, byte-identical repeats, recipe checking, the command and the CLI |
+| `cli` | `render` gives byte-identical PNGs with signals in the right place; `measure` equals the viewer's numbers (through the worker pool) and stored values within tolerances; errors and exit codes |
 | `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |
