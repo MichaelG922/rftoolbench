@@ -1662,7 +1662,7 @@
     ui.codeLang = lang; persist();
     vscode.postMessage({ type: 'copyCode', lang, box: { t0: sel.t0, t1: sel.t1, f0: sel.f0, f1: sel.f1 } });
   }
-  $('selcode').addEventListener('change', (e) => { copyCode(e.target.value); e.target.value = ''; });
+  $('selcode').addEventListener('change', (e) => { copyCode(e.target.value); e.target.value = ''; e.target.blur(); }); // so C and the other keys work again
   $('seltd').addEventListener('click', () => openTimeDomain());
   function showLabelInput() { $('labelrow').hidden = false; $('labeltext').value = ''; $('labeltext').focus(); }
   function addBandFromSelection() {

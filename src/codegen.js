@@ -12,12 +12,15 @@ const LANGS = { python: 'Python / NumPy', c: 'C', matlab: 'MATLAB / Octave' };
 function boxSamples(desc, box) {
   const fs = desc.sampleRate;
   if (!(fs > 0) || !desc.datatype) throw new Error('the recording needs a sample rate and format first (Metadata…)');
-  const start = Math.max(0, Math.floor(box.t0 * fs)), end = Math.min(desc.sampleCount, Math.ceil(box.t1 * fs));
+  if (![box.t0, box.t1, box.f0, box.f1].every(Number.isFinite)) throw new Error('the box has no finite edges');
+  // rounded as extraction, Listen and Time / IQ do (an edge on a sample boundary must not gain a sample)
+  const [t0, t1] = box.t0 <= box.t1 ? [box.t0, box.t1] : [box.t1, box.t0], [f0, f1] = box.f0 <= box.f1 ? [box.f0, box.f1] : [box.f1, box.f0];
+  const start = Math.max(0, Math.round(t0 * fs)), end = Math.min(desc.sampleCount, Math.round(t1 * fs));
   if (!(end > start)) throw new Error('the box holds no samples');
-  const mix = (box.f0 + box.f1) / 2;
+  const mix = (f0 + f1) / 2;
   return {
     start, count: end - start, offset: desc.dataOffset + start * desc.datatype.sampleBytes,
-    centre: desc.centerFreq + mix, bandwidth: box.f1 - box.f0, mix,
+    centre: desc.centerFreq + mix, bandwidth: f1 - f0, mix,
   };
 }
 
@@ -41,7 +44,15 @@ function cStr(s) {
   return out + '"';
 }
 /** MATLAB char literal: single quotes doubled. */
-const mStr = (s) => `'${s.replace(/'/g, "''")}'`;
+const mStr = (s) => {
+  const parts = String(s).split(/([\x00-\x1f\x7f])/).filter((p) => p !== '');
+  const lit = parts.map((p) => (/^[\x00-\x1f\x7f]$/.test(p) ? `char(${p.charCodeAt(0)})` : `'${p.replace(/'/g, "''")}'`));
+  return lit.length === 1 ? lit[0] : `[${lit.join(' ')}]`;
+};
+
+/** Text for a line comment: control and line-separator characters (which would end the comment and turn the rest of a crafted
+ *  file or array name into code) and non-ASCII shown as \u escapes. */
+const commentSafe = (s) => String(s).replace(/[^\x20-\x7e]/g, (ch) => `\\u${ch.codePointAt(0).toString(16).padStart(4, '0')}`);
 
 function header(desc, b, lead) {
   const fs = desc.sampleRate;
@@ -50,23 +61,16 @@ function header(desc, b, lead) {
     `box: samples ${b.start}..${b.start + b.count - 1} (${num(b.start / fs)} s to ${num((b.start + b.count) / fs)} s, ${b.count} samples)`,
     `     ${hz(b.centre - b.bandwidth / 2)} to ${hz(b.centre + b.bandwidth / 2)} (centre ${hz(b.centre)}, ${hz(b.bandwidth)} wide)`,
   ];
-  return lines.map((l) => `${lead} ${l}`).join('\n');
+  return lines.map((l) => `${lead} ${commentSafe(l)}`).join('\n');
 }
 
 // ---- Python ----
 function python(desc, box) {
   const b = boxSamples(desc, box), dt = desc.datatype, fs = desc.sampleRate, file = pyStr(desc.dataPath);
   const out = ['import numpy as np', '', header(desc, b, '#'), `fs = ${num(fs)}`];
+  // NumPy files too: the array's bytes are read at their offset in the file (works for a cut-short .npy and an .npz member alike)
   const order = dt.le ? '<' : '>';
-  if (desc.npy) {
-    // NumPy files load as NumPy wrote them: a complex dtype as is, (N, 2) pairs and integers scaled as the viewer shows them
-    const pairs = dt.complex && !/c\d+$/.test(desc.npy.descr), src = desc.member
-      ? `np.load(${file})[${pyStr(desc.member)}]` : `np.load(${file}, mmap_mode="r")`;
-    out.push(`x = ${src}.reshape(-1${pairs ? ', 2' : ''})[${b.start}:${b.start + b.count}]`);
-    const scaled = (e) => `${dt.offset ? `(${e} - ${num(dt.offset)})` : e}${dt.scale !== 1 ? ` / ${num(dt.scale)}` : ''}`;
-    if (pairs) out.push('x = x.astype(np.float64)', `x = ${scaled('x[:, 0]')} + 1j * ${scaled('x[:, 1]')}`);
-    else if (!dt.complex) out.push(`x = ${scaled('x.astype(np.float64)')}`);
-  } else if (dt.comp === 'i24') {
+  if (dt.comp === 'i24') {
     out.push(
       `raw = np.fromfile(${file}, dtype=np.uint8, count=${b.count * dt.sampleBytes}, offset=${b.offset}).reshape(-1, 3).astype(np.int32)`,
       dt.le ? 'v = raw[:, 0] | (raw[:, 1] << 8) | (raw[:, 2] << 16)  # packed 24-bit little-endian'
@@ -88,7 +92,7 @@ function python(desc, box) {
     }
   }
   if (b.mix) {
-    out.push('', `# move the box centre (${hz(b.mix)} from the recording centre) to 0 Hz; then low-pass to ±${hz(b.bandwidth / 2)} as needed`,
+    out.push('', `# move the box centre (${hz(b.mix)} from the recording centre) to 0 Hz; then low-pass to +/-${hz(b.bandwidth / 2)} as needed`,
       `x = x * np.exp(-2j * np.pi * ${num(b.mix)} / fs * np.arange(${b.start}, ${b.start + b.count}))`);
   }
   return out.join('\n') + '\n';
@@ -109,10 +113,10 @@ function c(desc, box) {
     `    const size_t count = ${b.count};`,
     `    FILE *f = fopen(${cStr(desc.dataPath)}, "rb");`,
     '    if (!f) return NULL;',
-    '#ifdef _WIN32',
-    '    _fseeki64(f, offset, SEEK_SET);',
+    '#ifdef _WIN32 /* MinGW; MSVC has no C99 complex types */',
+    '    if (_fseeki64(f, offset, SEEK_SET) != 0) { fclose(f); return NULL; }',
     '#else',
-    '    fseeko(f, (off_t)offset, SEEK_SET);',
+    '    if (fseeko(f, (off_t)offset, SEEK_SET) != 0) { fclose(f); return NULL; }',
     '#endif',
     `    size_t ncomp = ${comps};`,
     dt.comp === 'i24' ? '    uint8_t *raw = malloc(ncomp * 3);' : `    ${ctype} *raw = malloc(ncomp * sizeof *raw);`,
@@ -147,6 +151,7 @@ function matlab(desc, box) {
     header(desc, b, '%'),
     `fs = ${num(fs)};`,
     `fid = fopen(${mStr(desc.dataPath)}, 'r', '${dt.le ? 'ieee-le' : 'ieee-be'}');`,
+    "if fid < 0, error('cannot open the recording'); end",
     `fseek(fid, ${b.offset}, 'bof');`,
     ...(dt.comp === 'i24' ? [ // packed 3-byte integers, assembled by hand (Octave's fread has no 24-bit precision)
       `b = fread(fid, [3, ${b.count * (dt.complex ? 2 : 1)}], 'uint8=>double');`,
@@ -160,7 +165,7 @@ function matlab(desc, box) {
   if (scaled !== 'raw') out.push(`raw = ${scaled};  % to full scale, as the viewer shows it`);
   out.push(dt.complex ? 'x = complex(raw(1, :), raw(2, :)).\';' : 'x = raw.\';');
   if (b.mix) {
-    out.push(`% move the box centre (${hz(b.mix)} from the recording centre) to 0 Hz; then low-pass to ±${hz(b.bandwidth / 2)} as needed`,
+    out.push(`% move the box centre (${hz(b.mix)} from the recording centre) to 0 Hz; then low-pass to +/-${hz(b.bandwidth / 2)} as needed`,
       `x = x .* exp(-2i * pi * ${num(b.mix)} / fs * (${b.start}:${b.start + b.count - 1}).');`);
   }
   return out.join('\n') + '\n';

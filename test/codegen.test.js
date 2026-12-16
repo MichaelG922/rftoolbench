@@ -144,3 +144,59 @@ test('the MATLAB snippet, run in Octave, returns the box as the viewer reads it'
     compare(parsePairs(execFileSync('octave-cli', ['--no-gui', '--quiet', '--no-window-system', file], { encoding: 'utf8', maxBuffer: 1 << 26 })), expected(desc, BOX), `Octave ${name}`);
   }
 });
+
+// ---- regressions found in review ----
+
+test('names with line breaks or comment markers stay inside comments and strings, in every language', () => {
+  const dir = tmpdir();
+  const evilFile = path.join(dir, 'a\nimport os; os.system("echo PWNED") #\r%{\n%}.cs16');
+  fs.writeFileSync(evilFile, encode(IQ, 'ci16_le'));
+  fs.writeFileSync(`${evilFile}.meta.json`, JSON.stringify({ sample_rate_hz: FS }));
+  const member = 'iq\nimport os; os.system("echo PWNED-member") #';
+  const npz = path.join(dir, 'evil.npz');
+  fs.writeFileSync(npz, zip({ [`${member}.npy`]: npy('<c8', [N], new Float32Array(IQ)), 'fs.npy': npy('<f8', [], Float64Array.of(FS)) }));
+  for (const desc of [describe(evilFile), describe(npz, { member })]) {
+    for (const lang of ['python', 'c', 'matlab']) {
+      const text = snippet(desc, BOX, lang);
+      for (const line of text.split('\n')) assert.ok(!/^\s*(import os|%[{}]\s*$|%\}|disp\()/.test(line), `${lang}: live line ${JSON.stringify(line)}`);
+      assert.ok(!/\r/.test(text), `${lang}: no carriage return`);
+    }
+    if (HAVE.python) {
+      const f = path.join(dir, 'evil.py');
+      fs.writeFileSync(f, snippet(desc, BOX, 'python') + '\nprint(len(x))\n');
+      const out = execFileSync(PY, [f], { encoding: 'utf8' });
+      assert.ok(!/PWNED/.test(out) && /^1200$/m.test(out), out);
+    }
+    if (HAVE.octave) {
+      const f = path.join(dir, 'evil.m');
+      fs.writeFileSync(f, snippet(desc, BOX, 'matlab') + '\nprintf("%d\\n", numel(x));\n');
+      const out = execFileSync('octave-cli', ['--no-gui', '--quiet', '--no-window-system', f], { encoding: 'utf8' });
+      assert.ok(!/PWNED/.test(out) && /^1200$/m.test(out), out);
+    }
+    if (HAVE.c) {
+      const base = path.join(dir, 'evil');
+      fs.writeFileSync(`${base}.c`, `${snippet(desc, BOX, 'c')}\nint main(void) { float complex *x = load_box(); printf("%d\\n", x ? 1 : 0); free(x); return 0; }\n`);
+      execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-o', base, `${base}.c`, '-lm'], { stdio: 'pipe' });
+      assert.strictEqual(execFileSync(base, { encoding: 'utf8' }).trim(), '1');
+    }
+  }
+});
+
+test('box edges round as extraction and Time / IQ do; a reversed box is the same box; non-finite edges refused', () => {
+  const d = cases[0].desc;
+  for (const [t0, t1] of [[0.000123, 0.000246], [0.000249, 0.0005], [1 / 3e3, 2 / 3e3]]) {
+    const b = boxSamples(d, { t0, t1, f0: 0, f1: 1e3 });
+    assert.deepStrictEqual([b.start, b.count], [Math.round(t0 * FS), Math.round(t1 * FS) - Math.round(t0 * FS)], `${t0}..${t1}`);
+  }
+  assert.deepStrictEqual(boxSamples(d, { t0: BOX.t1, t1: BOX.t0, f0: BOX.f1, f1: BOX.f0 }), boxSamples(d, BOX));
+  assert.throws(() => boxSamples(d, { ...BOX, f1: NaN }), /finite/);
+});
+
+test('a .npy cut shorter than its header: the snippets still read the box the viewer shows', { skip: !HAVE.python && 'no python3 with numpy' }, () => {
+  const dir = tmpdir(), full = npy('<c8', [N], new Float32Array(IQ)), f = path.join(dir, 'cut.npy');
+  fs.writeFileSync(f, full.subarray(0, full.length - 8 * 1000));
+  fs.writeFileSync(`${f}.meta.json`, JSON.stringify({ sample_rate_hz: FS }));
+  const desc = describe(f), py = path.join(dir, 'cut.py');
+  fs.writeFileSync(py, snippet(desc, BOX, 'python') + '\nimport sys\nfor v in np.asarray(x, dtype=np.complex128):\n    sys.stdout.write("%.9g %.9g\\n" % (v.real, v.imag))\n');
+  compare(parsePairs(execFileSync(PY, [py], { encoding: 'utf8', maxBuffer: 1 << 26 })), expected(desc, BOX), 'python cut.npy');
+});

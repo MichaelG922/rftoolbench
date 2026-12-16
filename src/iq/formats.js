@@ -171,7 +171,6 @@ function useNpy(d, a, source) {
   d.dataBytes = a.count * d.datatype.sampleBytes;
   const have = Math.floor((fs.statSync(d.dataPath).size - a.dataOffset) / d.datatype.sampleBytes);
   if (have < a.count) d.notes.push(`the file is shorter than its header says: ${have.toLocaleString()} of ${a.count.toLocaleString()} samples`);
-  d.npy = { descr: a.descr, shape: a.shape }; // the array as NumPy sees it (copy as code)
   if (a.real) d.notes.push(`real-valued array (${a.descr}): shown as I with Q = 0, so the spectrum is mirrored about 0 Hz`);
 }
 

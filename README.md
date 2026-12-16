@@ -147,8 +147,10 @@ number of samples opens with a note suggesting the datatype may be wrong.
     - **Languages:** Python / NumPy, C, or MATLAB / Octave.
     - **What the code does:** it reads the same bytes the viewer does, at the box's byte offset in the data file. Integers are
       scaled to full scale as shown here. The box centre is then mixed to 0 Hz, and comments give the rate and frequency span.
-    - **NumPy recordings** use `np.load` (memory-mapped for `.npy`). Every other format uses `np.fromfile`, `fread` or
-      `fseeko`, with the byte order handled.
+    - **Reading:** every format, NumPy files included, is read at the array's byte offset with `np.fromfile`, `fread` or
+      `fseeko`, with the byte order handled. That works for an `.npz` member without loading the whole array, and for a `.npy`
+      cut shorter than its header.
+    - **The box's edges** round to samples exactly as *Extract* and Time / IQ do.
     - **Checked by the tests:** the generated code is run in Python, C and Octave, and its output matched against the viewer
       for every sample format.
 - **Colour:** the default map is *nightfire*. It runs from a navy noise floor through blue, purple, crimson, red and orange to
