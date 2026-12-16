@@ -125,17 +125,57 @@
         if (db[j] >= db[best] - 6 && db[j] >= db[j - 1] && db[j] >= db[j + 1]) { best = j; break; }
       }
     }
-    let peak = null;
+    let peak = null, fallback = false;
+    const half = Math.max(32, count >> 6);
+    if (real && best >= 0 && !flat && db[best] - localMedian(db, best, half, 2, (k) => Number.isFinite(db[k]), skip) < 15) {
+      // the strongest bin is a broad hump, not a line (on / off keying's envelope: the data pattern piles up at low
+      // frequencies): take the narrow line standing furthest over its surroundings, if one stands 15 dB clear (noise alone
+      // puts a bin that far over its median about once in 10^9)
+      const W = 16, side = (a, b) => { const v = Array.from(db.slice(Math.max(skip, a), Math.min(count, b))).filter(Number.isFinite).sort((x, y) => x - y); return v.length >= W / 2 ? v[v.length >> 1] : Infinity; };
+      // over the floor interpolated between its sides (a line on a slope), and at least 6 dB over each side (not a band edge)
+      const stand = (j) => {
+        const l = side(j - W - 2, j - 2), r = side(j + 3, j + W + 3);
+        return db[j] - Math.max(l, r) < 6 ? -Infinity : db[j] - (l + r) / 2;
+      };
+      let line = -1, lineStand = -Infinity;
+      for (let j = skip + 1; j < count - 1; j++) {
+        if (!(db[j] >= db[j - 1] && db[j] >= db[j + 1])) continue;
+        const st = stand(j);
+        if (st >= 15 && st > lineStand) { line = j; lineStand = st; }
+      }
+      if (line >= 0) {
+        // the fundamental: the lowest line standing within 6 dB as clear
+        for (let j = skip + 1; j < line; j++) if (db[j] >= db[j - 1] && db[j] >= db[j + 1] && stand(j) >= Math.max(15, lineStand - 6)) { line = j; break; }
+        best = line;
+        fallback = true;
+      }
+    }
     if (best >= 0 && !flat) {
-      const median = localMedian(db, best, Math.max(32, count >> 6), 2, (k) => Number.isFinite(db[k]), skip);
+      const median = localMedian(db, best, half, 2, (k) => Number.isFinite(db[k]), skip);
       let delta = 0;
       if (best > 0 && best < count - 1) {
         const a = db[best - 1], b = db[best], c = db[best + 1], den = a - 2 * b + c;
         if (den < 0) delta = Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den));
       }
-      peak = Number.isFinite(median) ? { freq: freqs[best] + delta * binHz, db: db[best], prominence: db[best] - median } : null;
+      peak = Number.isFinite(median) ? { freq: freqs[best] + delta * binHz, db: db[best], prominence: db[best] - median, ...(fallback ? { fallback } : {}) } : null;
     }
     return { kind, freqs, db, binHz, peak, label: KINDS[kind] };
+  }
+
+  /** Whether a line at `freq` found in all of `iq` shows in each half of it too (a symbol rate does; a chance peak of noise
+   *  does not land on the same bin twice): a local maximum within a bin and a half, 8 dB over its surroundings. */
+  function repeats(iq, kind, freq, maxFft) {
+    const n = iq.i.length, h = n >> 1;
+    return [0, h].every((o) => {
+      const part = { i: iq.i.slice(o, o + h), q: iq.q.slice(o, o + h), rate: iq.rate };
+      const s = lineSpectrum(part, kind, { maxFft });
+      const j = Math.round(freq / s.binHz);
+      let top = -1;
+      for (let k = Math.max(1, j - 1); k <= Math.min(s.db.length - 2, j + 1); k++) if (top < 0 || s.db[k] > s.db[top]) top = k;
+      if (top < 0) return false;
+      const med = localMedian(s.db, top, 16, 2, (k) => Number.isFinite(s.db[k]), 4);
+      return s.db[top] - med >= 8;
+    });
   }
 
   /** The symbol rate as the most prominent line of the env and fsk spectra. -> {rate, kind, prominence} or null when neither line
@@ -146,7 +186,9 @@
     for (const kind of ['env', 'fsk']) {
       const s = lineSpectrum(iq, kind, { maxFft });
       // at least 8 symbols in the window: fewer make a "line" out of the window's own length
-      if (s.peak && s.peak.prominence >= minProminence && (n * s.peak.freq) / iq.rate >= 8) found.push({ rate: s.peak.freq, kind, prominence: s.peak.prominence });
+      if (s.peak && s.peak.prominence >= minProminence && (n * s.peak.freq) / iq.rate >= 8 && (!s.peak.fallback || repeats(iq, kind, s.peak.freq, maxFft))) {
+        found.push({ rate: s.peak.freq, kind, prominence: s.peak.prominence });
+      }
     }
     if (!found.length) return null;
     found.sort((a, b) => b.prominence - a.prominence);

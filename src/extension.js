@@ -25,6 +25,7 @@ function activate(context) {
     vscode.commands.registerCommand('rftoolbench.compareWith', (uri) => provider.compareWith(uri)),
     provider,
     vscode.commands.registerCommand('rftoolbench.showFilterResponse', (uri) => filterPanel.show(uri)),
+    vscode.commands.registerCommand('rftoolbench.generateSignal', (uri) => require('./synthcmd').generate(uri)),
     { dispose: () => pool.dispose() },
   );
 }

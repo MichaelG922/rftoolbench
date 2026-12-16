@@ -360,6 +360,53 @@ reference.
 - **Notes:** recordings that do not overlap in time or frequency get a note saying where each one lies. **✕** stops comparing,
   in both viewers.
 
+## Generating test signals
+
+**RF Toolbench: Generate Test Signal** writes a SigMF recording from a recipe, for testing DSP code against known signals.
+
+- **Recipes:** a JSON file. Run the command with nothing open to save an example to start from.
+- **Generating:** run it with the recipe open, or right-click the recipe in the explorer.
+- **Output:** the recording goes beside the recipe (`bursts.recipe.json` gives `bursts.sigmf-meta` / `.sigmf-data`, or set
+  `"output"`) and opens in the viewer.
+- **Overwriting:** a recording of the same name that the command did not make is never overwritten without asking.
+- **From a terminal or CI:** `node tools/synth.js recipe.json [--out base]`, or `node tools/synth.js --example`.
+
+```json
+{
+  "sample_rate": 1e6, "duration": 1, "center_frequency": 433.92e6, "seed": 1, "noise_dbfs": -50, "datatype": "cf32_le",
+  "signals": [
+    { "type": "psk", "order": 4, "symbol_rate": 50e3, "frequency": 100e3, "start": 0.1, "duration": 0.3, "snr_db": 20 },
+    { "type": "fsk", "order": 2, "symbol_rate": 10e3, "deviation": 10e3, "frequency": -100e3, "start": 0.5, "snr_db": 15 }
+  ]
+}
+```
+
+- **Signals** (`frequency` is the offset from the centre, Hz; `start` and `duration` in s):
+  - `tone`: a single frequency;
+  - `chirp`: a linear sweep from `frequency` to `to`;
+  - `noise`: band-limited noise, `bandwidth` wide;
+  - `psk`: `order` 2 / 4 / 8;
+  - `qam`: `order` 4 / 16 / 64 / 256;
+  - `ook`: on / off keying.
+  - `fsk`: `order` 2 / 4 / 8, continuous phase. The tones sit ±`deviation` either side of centre (default:
+    `symbol_rate` / 2).
+  - **Pulses and timing:** PSK, QAM and OOK use root-raised-cosine pulses (`rolloff`, default 0.35). `timing` offsets the
+    first symbol, in symbols. `phase` fixes the starting phase; otherwise it is random.
+- **Levels:**
+  - `noise_dbfs` is the background noise's total power across the band (`null` for none).
+  - A signal's `snr_db` is its power over the noise in its own bandwidth: the symbol rate (PSK, QAM, FSK, OOK), the sweep (a
+    chirp), the band (noise), or the whole band (a tone).
+  - `power_dbfs` sets a level directly instead.
+- **Truth:**
+  - each signal becomes a SigMF annotation (shown as a band in the viewer);
+  - its `rftoolbench:truth` holds the true parameters: type, order, symbol rate, frequency, timing, SNR and power;
+  - the recipe itself is kept in the global `rftoolbench:recipe`.
+- **Repeatable:** the same recipe and `seed` give byte-identical files. Each signal has its own random stream, so adding a
+  signal leaves the others as they were.
+- **Datatypes:** `cf32_le`, or `ci16_le` (full scale = 1.0; values that clip are counted and reported).
+- **Errors:** unknown fields and impossible values (a signal outside the band, a burst past the end) are refused, with the
+  reason.
+
 ## How it works
 
 ```
@@ -403,6 +450,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `runner` | `${output}` and its sidecar, rerun-on-save bindings, and the whole Run tool flow through the editor with a stand-in `vscode` module whose terminal runs the command |
 | `filter` | filter taps parsed from Python, NumPy, C, C++, MATLAB and plain lists (and `.npy`); the response of a moving average and of windowed-sinc low-passes against closed forms and the exact response (within 0.1 dB); complex taps; the panel and overlay through the `vscode` stand-in |
 | `compare` | an extraction (decimated, shifted) lines up with its source: the tone at the same absolute frequency and level, the burst at the same time; alignment by extraction, start times (sub-millisecond) or by hand; recordings that do not overlap; the command, linked playhead and zoom, offset, stopping |
+| `synth` | test signals: each type's SNR, centre and symbol rate measured back from the file (the symbol rate by Time / IQ's estimator, within 1 %), the annotations, byte-identical repeats, recipe checking, the command and the CLI |
 | `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |

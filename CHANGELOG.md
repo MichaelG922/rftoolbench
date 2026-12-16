@@ -6,6 +6,9 @@
 - **Compare With Another Recording:** its spectrum as a second trace, lined up in absolute frequency and in time (by the
   extraction's recorded origin, `core:datetime`, or an offset). It can also open beside this one with the playhead, and
   optionally the zoom, linked. Extractions now record where in their source they start (`rftoolbench:source`). (#4)
+- **Generate Test Signal:** a SigMF recording from a JSON recipe of tones, chirps, noise and PSK / QAM / FSK / OOK bursts, each
+  annotated with its true parameters. It has a seed for byte-identical output, and `tools/synth.js` runs it from the command
+  line. (#6)
 - **Show Filter Response:** an FIR filter's magnitude, phase and group delay, with its -3 dB and stopband edges and its
   stopband attenuation measured. The taps come from selected code (Python, NumPy, C, C++, MATLAB), a `.npy` or a text file.
   The response can be overlaid on an open recording's spectrum. (#5)
@@ -46,6 +49,8 @@
   extraction refusals, the worker pool, the viewer session protocol, and package / page consistency.
 
 ### Changed
+- Time / IQ's symbol-rate estimate finds the line of band-limited on / off keying, which a broad low-frequency hump used
+  to hide. A candidate line must appear in both halves of the window, which also cut false alarms on noise. (#6)
 - **Listen keeps up with high-rate recordings:** the box is decimated in stages (short, wide-transition filters first, the same
   final filter as before) and the mixer uses a table instead of a running oscillator. A 250 ms audio chunk from a 20 Msps
   recording took ~500–650 ms; now ~170–280 ms per worker, with three chunks in flight. Extraction's mixer is faster too.

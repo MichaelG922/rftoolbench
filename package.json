@@ -139,6 +139,11 @@
         "icon": "$(pulse)"
       },
       {
+        "command": "rftoolbench.generateSignal",
+        "title": "Generate Test Signal (SigMF from a recipe)",
+        "category": "RF Toolbench"
+      },
+      {
         "command": "rftoolbench.openCandidates",
         "title": "Show Candidates on Their Recording",
         "category": "RF Toolbench"
@@ -159,6 +164,11 @@
           "command": "rftoolbench.showFilterResponse",
           "when": "resourceExtname =~ /^\\.(npy|npz|txt|csv|taps|fir|coe)$/i",
           "group": "navigation@92"
+        },
+        {
+          "command": "rftoolbench.generateSignal",
+          "when": "resourceExtname == .json",
+          "group": "navigation@93"
         }
       ],
       "editor/context": [
