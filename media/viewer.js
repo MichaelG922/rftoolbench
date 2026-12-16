@@ -615,6 +615,7 @@
 
   function onSpectrum(msg) {
     spec.inflight = false;
+    if (msg.reqId <= (spec.staleBelow || 0)) { spec.again = false; requestSpectrum(); return; } // computed on the file before a reload
     const p = msg.plan, line = toArray(msg.mean, Float32Array);
     const key = `${p.fftSize}:${p.binLo}:${p.pool}:${p.window}`;
     if (key !== spec.holdKey || !spec.hold || spec.hold.length !== line.length) {
@@ -1765,11 +1766,8 @@
     cur = prev = null; sel = null; showSelection();
     closeTimeDomain();
     mini.im = null;
-    $('timeaxis').disabled = !info.datetime;
-    if (!info.datetime) { ui.timeAxis = 'rel'; $('timeaxis').value = 'rel'; }
-    annotationBands = info.annotations.filter((a) => a.freqLo !== null && a.freqHi !== null && a.label)
-      .map((a) => ({ f0: a.freqLo, f1: a.freqHi, label: a.label, user: false }))
-      .filter((b, i, all) => all.findIndex((x) => x.f0 === b.f0 && x.f1 === b.f1 && x.label === b.label) === i);
+    shrunk = null;
+    refreshAnnotations();
     markers = (msg.marks && msg.marks.markers || []).map((m, i) => ({ id: i + 1, f: m.f }));
     nextMarker = markers.length + 1;
     userBands = (msg.marks && msg.marks.bands || []).map((b) => ({ ...b, user: true }));
@@ -1806,32 +1804,58 @@
   /** The recording changed on disk (src/watch.js): keep the view, playhead, selection and marks, clamped to the new recording.
    *  When the view showed the end of a recording that grew, it follows the new end (the whole recording stays whole). */
   let reloadNote = null; // {text, title, warn}: the info bar's note after the file changed on disk
+  // what a shrink of the file took away (view, selection, Time / IQ open), restored if the file grows back while the user has
+  // not moved: a slow rewrite in place passes through shorter versions of the file on its way back to full length
+  let shrunk = null;
+
   function onReload(msg) {
     const old = info;
     info = msg.info;
     stopListening();
     reloadNote = { text: `reloaded ${new Date().toLocaleTimeString()}`, title: 'The file changed on disk and was read again (rftoolbench.autoReload)' };
+    refreshAnnotations();
     renderInfo();
     if (info.missing.length) { $('status').textContent = `Reloaded: unknown ${info.missing.join(' and ')} (Metadata…)`; return; }
-    let v = view || fullView();
-    const tol = 2 / (info.sampleRate || 1);
-    if (old && view && info.duration > old.duration && view.t1 >= old.duration - tol) {
-      const span = view.t1 - view.t0;
+    const tol = 2 / (info.sampleRate || 1), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    let v = view || fullView(), restored = false, reopenTd = !$('tdpanel').hidden;
+    if (shrunk && same(view, shrunk.after.view) && same(sel, shrunk.after.sel) && info.sampleRate === shrunk.rate) {
+      if (info.duration >= shrunk.duration - tol) { v = shrunk.view; sel = shrunk.sel; reopenTd = reopenTd || shrunk.td; restored = true; shrunk = null; }
+    } else shrunk = null; // the user has moved on since the shrink
+    if (!restored && old && view && info.duration > old.duration && view.t1 >= old.duration - tol) {
+      const span = view.t1 - view.t0; // the view showed the end: follow it
       v = view.t0 <= tol ? { ...view, t0: 0, t1: info.duration } : { ...view, t0: info.duration - span, t1: info.duration };
+    }
+    if (old && !restored && info.duration < old.duration - tol && !shrunk) {
+      shrunk = { view, sel, td: !$('tdpanel').hidden, duration: old.duration, rate: old.sampleRate };
     }
     if (old && view && (info.sampleRate !== old.sampleRate) && view.f1 - view.f0 >= old.sampleRate * 0.999) v = { ...v, f0: -info.sampleRate / 2, f1: info.sampleRate / 2 };
     view = clampView(v);
     play.t = Math.min(play.t, info.duration);
-    if (sel && sel.t0 >= info.duration) { sel = null; closeTimeDomain(); }
-    else if (sel) sel = { ...sel, t1: Math.min(sel.t1, info.duration) };
+    const half = info.sampleRate / 2;
+    if (sel && (sel.t0 >= info.duration || sel.f0 >= half || sel.f1 <= -half)) { sel = null; closeTimeDomain(); }
+    else if (sel) sel = { ...sel, t1: Math.min(sel.t1, info.duration), f0: Math.max(sel.f0, -half), f1: Math.min(sel.f1, half) };
+    if (shrunk) shrunk.after = { view, sel };
     showSelection();
-    cur = prev = null; mini.im = null; spec.holdKey = ''; pframes.want = ''; pframes.msg = null;
+    // keep the old waterfall on screen until the new rows arrive (no black flash on every reload of a live capture)
+    if (cur && cur.count) prev = cur;
+    cur = null; mini.im = null; spec.holdKey = ''; spec.staleBelow = spec.reqId; pframes.want = ''; pframes.msg = null;
     setTime(play.t);
     Object.keys(dirty).forEach((k) => (dirty[k] = true));
     requestView(); requestSpectrum(); requestOverview();
     if (sel) requestMeasure();
-    if (sel && !$('tdpanel').hidden) openTimeDomain();
+    if (sel && reopenTd) openTimeDomain();
     persist();
+  }
+
+  /** SigMF annotations (bands) and the absolute time axis from the recording's metadata, at init and on each reload. */
+  function refreshAnnotations() {
+    $('timeaxis').disabled = !info.datetime;
+    if (!info.datetime) { ui.timeAxis = 'rel'; $('timeaxis').value = 'rel'; }
+    annotationBands = info.annotations.filter((a) => a.freqLo !== null && a.freqHi !== null && a.label)
+      .map((a) => ({ f0: a.freqLo, f1: a.freqHi, label: a.label, user: false }))
+      .filter((b, i, all) => all.findIndex((x) => x.f0 === b.f0 && x.f1 === b.f1 && x.label === b.label) === i);
+    renderMarkPanel();
+    dirty.spec = dirty.wf = true;
   }
 
   function renderInfo() {

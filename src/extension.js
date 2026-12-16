@@ -18,6 +18,7 @@ function activate(context) {
     }),
     vscode.commands.registerCommand('rftoolbench.editMetadata', () => provider.editMetadata()),
     vscode.commands.registerCommand('rftoolbench.openCandidates', (uri) => provider.openCandidates(uri)),
+    vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('rftoolbench.autoReload')) provider.autoReloadChanged(); }),
     { dispose: () => pool.dispose() },
   );
 }

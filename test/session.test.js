@@ -180,7 +180,7 @@ test('viewState refuses what it cannot restore, and drops a bad colour range alo
   assert.strictEqual(viewState({ ...ok, rangeBinHz: 0 }).rangeBinHz, null);
 });
 
-test('reload: the webview gets the new recording info; work on every channel is abandoned; a failure is reported', async (t) => {
+test('reload: the webview gets the new recording info; views are abandoned, a scan is not; a failure is reported', async (t) => {
   let desc = null;
   const { s, of, pool } = setup(t);
   desc = s.getDesc();
@@ -190,7 +190,8 @@ test('reload: the webview gets the new recording info; work on every channel is 
   const [m] = of('reload');
   assert.strictEqual(m.info.sampleCount, desc.sampleCount / 2);
   assert.strictEqual(m.info.fileName, 'shown-name.cf32');
-  assert.deepStrictEqual([s.channel, s.overviewChannel, s.scanChannel, s.persistChannel].map((c) => pool.generation(c)), gens.map((g) => g + 1));
+  assert.deepStrictEqual([s.channel, s.overviewChannel, s.scanChannel, s.persistChannel].map((c) => pool.generation(c)), [gens[0] + 1, gens[1] + 1, gens[2], gens[3] + 1],
+    'a scan carries on (a growing capture reloads every 2 s; it would never finish)');
   s.reloadFailed('gone');
   assert.deepStrictEqual(of('reloadError').map((x) => x.message), ['gone']);
 });

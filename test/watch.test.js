@@ -99,3 +99,83 @@ test('after closeFiles the workers read the replaced file, not the old one they 
   assert.ok(Math.abs(stale - 100e3) < 2e3, `without closeFiles the old file is read (${stale}): the reason closeFiles exists`);
   assert.ok(Math.abs(fresh + 200e3) < 2e3, `after closeFiles ${fresh}`);
 });
+
+test('mute: a change the extension made itself (a metadata save) does not reload again', async (t) => {
+  const dir = tmpdir(), f = path.join(dir, 'a.cf32.meta.json');
+  fs.writeFileSync(f, '{}');
+  let n = 0;
+  const w = new RecordingWatcher([f], () => n++, FAST);
+  t.after(() => w.dispose());
+  await sleep(100);
+  fs.writeFileSync(f, '{"sample_rate_hz": 1000}');
+  await sleep(60);
+  w.mute(500);
+  await sleep(700);
+  assert.strictEqual(n, 0);
+  fs.writeFileSync(f, '{"sample_rate_hz": 2000}');
+  await sleep(500);
+  assert.strictEqual(n, 1, 'later changes still count');
+});
+
+// ---- the editor's reload, through the vscode stand-in ----
+
+function editorHarness(t) {
+  const stubs = require('./vscode-stub');
+  const stub = stubs.create(), uninstall = stubs.install(stub);
+  for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k];
+  const { IqEditorProvider } = require('../src/editor');
+  const pool = { closeFiles: () => {}, dispose: () => {} };
+  const provider = new IqEditorProvider({ workspaceState: stubs.memento(), globalState: stubs.memento(), extensionUri: stub.vscode.Uri.file('/ext') }, pool);
+  t.after(() => { for (const d of provider.documents) if (d.watcher) d.watcher.dispose(); uninstall(); });
+  const session = () => { const s = { reloads: 0, failures: [], reload() { s.reloads++; }, reloadFailed(m) { s.failures.push(m); } }; return s; };
+  return { stub, provider, session };
+}
+
+test('reload: metadata that vanishes keeps the old view (with a note) instead of a half-alive viewer', (t) => {
+  const { provider, session } = editorHarness(t);
+  const dir = tmpdir(), f = path.join(dir, 'nometa.cf32');
+  fs.writeFileSync(f, encode(tones(1000, 1e6, [{ f: 1e3, amp: 0.5 }]), 'cf32_le'));
+  fs.writeFileSync(`${f}.meta.json`, JSON.stringify({ sample_rate_hz: 1e6 }));
+  const s = session(), document = { uri: { fsPath: f }, desc: describe(f), sessions: new Set([s]) };
+  fs.rmSync(`${f}.meta.json`);
+  provider.reloadDocument(document);
+  assert.strictEqual(s.reloads, 0);
+  assert.ok(/sample rate is no longer known/.test(s.failures[0]), s.failures[0]);
+  assert.strictEqual(document.desc.sampleRate, 1e6, 'the old description is kept');
+});
+
+test('reload: an emptied file whose datatype was entered by hand is unreadable, not 0 samples', (t) => {
+  const { provider, session } = editorHarness(t);
+  const dir = tmpdir(), f = path.join(dir, 'capture.bin');
+  fs.writeFileSync(f, Buffer.alloc(8000));
+  const d = describe(f);
+  const { parseDatatype } = require('../src/iq/datatypes');
+  d.datatype = parseDatatype('cf32_le'); d.sources.datatype = 'entered'; d.sampleRate = 1e6; d.sources.sampleRate = 'entered';
+  d.sampleCount = 1000; d.missing = [];
+  const s = session(), document = { uri: { fsPath: f }, desc: d, sessions: new Set([s]) };
+  fs.writeFileSync(f, Buffer.alloc(3));
+  provider.reloadDocument(document);
+  assert.strictEqual(s.reloads, 0);
+  assert.ok(/no whole cf32_le samples/.test(s.failures[0]), s.failures[0]);
+  fs.writeFileSync(f, Buffer.alloc(16000));
+  provider.reloadDocument(document);
+  assert.strictEqual(s.reloads, 1);
+  assert.strictEqual(document.desc.sampleCount, 2000, 'the entered datatype carried over');
+});
+
+test('the autoReload setting applies to tabs already open', (t) => {
+  const { stub, provider } = editorHarness(t);
+  const dir = tmpdir(), f = path.join(dir, 'a_1Msps.cf32');
+  fs.writeFileSync(f, Buffer.alloc(800));
+  const document = { uri: { fsPath: f }, desc: describe(f), sessions: new Set() };
+  provider.documents.add(document);
+  stub.settings.autoReload = false;
+  provider.autoReloadChanged();
+  assert.ok(!document.watcher);
+  stub.settings.autoReload = true;
+  provider.autoReloadChanged();
+  assert.ok(document.watcher, 'turned on: watched');
+  stub.settings.autoReload = false;
+  provider.autoReloadChanged();
+  assert.strictEqual(document.watcher, null, 'turned off: no longer');
+});

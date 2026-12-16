@@ -22,13 +22,20 @@ class RecordingWatcher {
   }
 
   changed() {
-    if (this.disposed) return;
+    if (this.disposed || Date.now() < (this.mutedUntil || 0)) return;
     const now = Date.now();
     if (!this.timer) this.first = now;
     clearTimeout(this.timer);
     // still changing: wait for quiet, but not longer than maxWaitMs from the first change
     const wait = Math.max(0, Math.min(this.opts.settleMs, this.first + this.opts.maxWaitMs - now));
     this.timer = setTimeout(() => { this.timer = null; if (!this.disposed) this.onChange(); }, wait);
+  }
+
+  /** Ignores changes for `ms` (and drops one pending): for a change the extension made itself and has already shown. */
+  mute(ms = 1500) {
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.mutedUntil = Date.now() + ms;
   }
 
   /** Watches a different set of paths (the recording's sidecar or meta file may change with its metadata). */

@@ -337,6 +337,15 @@ class IqEditorProvider {
     term.sendText(command);
   }
 
+  /** rftoolbench.autoReload changed: start or stop watching every open recording. */
+  autoReloadChanged() {
+    const on = vscode.workspace.getConfiguration('rftoolbench').get('autoReload', true);
+    for (const d of this.documents) {
+      if (on) this.watch(d);
+      else if (d.watcher) { d.watcher.dispose(); d.watcher = null; }
+    }
+  }
+
   /** Starts watching an open recording's files (rftoolbench.autoReload), once per document. */
   watch(document) {
     if (document.watcher || !vscode.workspace.getConfiguration('rftoolbench').get('autoReload', true)) return;
@@ -347,7 +356,12 @@ class IqEditorProvider {
   reloadDocument(document) {
     const old = document.desc;
     let desc;
-    try { desc = carryEntered(old, formats.describe(old.dataPath, { member: old.member })); } catch (e) {
+    try {
+      desc = carryEntered(old, formats.describe(old.dataPath, { member: old.member }));
+      // what the viewer was showing can no longer be worked out (a sidecar removed): keep showing it as it was
+      const lost = desc.missing.filter((m) => !old.missing.includes(m));
+      if (lost.length) throw new Error(`its ${lost.map((m) => (m === 'sampleRate' ? 'sample rate' : m)).join(' and ')} is no longer known (metadata removed?)`);
+    } catch (e) {
       for (const s of document.sessions) s.reloadFailed(e.message);
       return;
     }
@@ -367,6 +381,7 @@ class IqEditorProvider {
     const desc = await promptMetadata(document.desc, true);
     if (!desc) return;
     document.desc = desc;
+    if (document.watcher) { document.watcher.setPaths(watchedPaths(desc)); document.watcher.mute(); } // its sidecar write is shown already
     for (const s of document.sessions) s.init();
   }
 }
@@ -378,6 +393,7 @@ function carryEntered(old, desc) {
   for (const f of fields) { desc[f] = old[f]; desc.sources[f] = 'entered'; }
   desc.sampleCount = desc.datatype ? Math.floor(desc.dataBytes / desc.datatype.sampleBytes) : 0;
   desc.missing = [!desc.datatype && 'datatype', !desc.sampleRate && 'sampleRate'].filter(Boolean);
+  if (desc.datatype && !desc.sampleCount) throw new Error(`${path.basename(desc.dataPath)} holds no whole ${desc.datatype.code} samples`);
   return desc;
 }
 

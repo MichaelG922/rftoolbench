@@ -6,7 +6,8 @@
 - **Copy as code** (selection panel, **C**): Python / NumPy, C or MATLAB / Octave that loads exactly the box's samples, scaled
   as the viewer shows them, with the box centre mixed to 0 Hz. (#3)
 - **Auto-reload:** an open recording refreshes in place when its file, `.sigmf-meta` or sidecar changes on disk, keeping the
-  view, selection and markers. A growing capture updates every 2 s, and the view follows its end (`rftoolbench.autoReload`). (#1)
+  view, selection and markers (restored if a slow rewrite passes through a shorter file). SigMF annotations follow the meta file;
+  a scan in progress carries on. A growing capture updates every 2 s, and the view follows its end (`rftoolbench.autoReload`). (#1)
 - **NumPy `.npy` / `.npz` files** open in the viewer, read in place:
   - complex arrays, or real `(N, 2)` I/Q pairs;
   - for an `.npz`, a choice of array, with the sample rate and centre frequency taken from scalars saved beside it

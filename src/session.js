@@ -249,7 +249,8 @@ class ViewerSession {
    *  recording, and asks for everything again. Work for the old file is abandoned. */
   reload() {
     this.audioId = 0;
-    for (const ch of [this.channel, this.overviewChannel, this.scanChannel, this.persistChannel]) this.pool.cancel(ch);
+    // a scan in progress carries on (on a growing capture it would otherwise never finish): it covers the part it planned
+    for (const ch of [this.channel, this.overviewChannel, this.persistChannel]) this.pool.cancel(ch);
     this.post({ type: 'reload', info: info(this.getDesc(), this.options.fileName) });
   }
 
