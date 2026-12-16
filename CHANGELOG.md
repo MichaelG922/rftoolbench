@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- **Show Filter Response:** an FIR filter's magnitude, phase and group delay, with its -3 dB and stopband edges and its
+  stopband attenuation measured. The taps come from selected code (Python, NumPy, C, C++, MATLAB), a `.npy` or a text file.
+  The response can be overlaid on an open recording's spectrum. (#5)
 - **Copy as code** (selection panel, **C**): Python / NumPy, C or MATLAB / Octave that loads exactly the box's samples, scaled
   as the viewer shows them, with the box centre mixed to 0 Hz. (#3)
 - **Run tool: `${output}` and rerun on save.** A tool can write a result to `${output}`, which opens beside the recording and

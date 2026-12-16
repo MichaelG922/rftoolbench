@@ -406,6 +406,25 @@
     return points[points.length - 1].db;
   }
 
+  // a filter's response (Show Filter Response -> Overlay): its gain in dB, 0 dB at the top of the spectrum plot, at absolute
+  // frequencies {name, f: Hz[], db: dB[] (peak 0)}
+  let filterOverlay = null;
+  function drawFilterOverlay(c, w, h, dpr, lo, hi) {
+    const fo = filterOverlay, fc = info.centerFreq || 0, yOf = (db) => ((-db) / (hi - lo)) * h;
+    c.beginPath();
+    let pen = false;
+    for (let i = 0; i < fo.f.length; i++) {
+      const x = fToX(fo.f[i] - fc, w);
+      if (x < -w || x > 2 * w || !Number.isFinite(fo.db[i])) { pen = false; continue; }
+      const y = Math.min(h + dpr, yOf(fo.db[i]));
+      if (pen) c.lineTo(x, y); else c.moveTo(x, y);
+      pen = true;
+    }
+    c.strokeStyle = 'rgba(120, 255, 140, 0.9)'; c.lineWidth = 1.5 * dpr; c.setLineDash([6 * dpr, 3 * dpr]); c.stroke(); c.setLineDash([]);
+    c.fillStyle = 'rgba(120, 255, 140, 0.9)'; c.font = `${10 * dpr}px ${fontFamily()}`;
+    c.fillText(`${fo.name} (0 dB = top)`, 6 * dpr, 12 * dpr);
+  }
+
   function drawSpectrum() {
     const c = ctx.spec, w = canvases.spec.width, h = canvases.spec.height, dpr = window.devicePixelRatio || 1;
     c.fillStyle = PLOT_BG;
@@ -461,6 +480,7 @@
       if (primary) { path(n, (i) => primary[i]); stroke('#2f8cff', 1.5); }
       if (mask) drawMask(c, w, h, dpr, yOf, primary, colF);
     }
+    if (filterOverlay) drawFilterOverlay(c, w, h, dpr, lo, hi);
     if (ui.occupancy && mask && !diffMode()) drawOccupancy(c, w, h, dpr);
     c.font = `${10 * dpr}px ${fontFamily()}`;
     drawMarkers(c, w, h, dpr, true);
@@ -1873,6 +1893,10 @@
     for (const n of info.notes) add('note', n, 'chip warn');
     for (const m of info.missing) add(`${m} unknown`, 'use Metadata…', 'chip warn');
     if (reloadNote) add(reloadNote.text, reloadNote.title, reloadNote.warn ? 'chip warn' : 'chip');
+    if (filterOverlay) {
+      add(`filter: ${filterOverlay.name} ✕`, 'the filter response drawn on the spectrum: click to remove', 'chip filter');
+      el.lastChild.addEventListener('click', () => { filterOverlay = null; renderInfo(); dirty.spec = true; });
+    }
   }
 
   window.addEventListener('message', (e) => {
@@ -1902,6 +1926,7 @@
       case 'maskScanProgress': case 'maskScanResult': onScan(msg); break;
       case 'candidates': onCandidates(msg); break;
       case 'audioPlan': case 'audioChunk': case 'audioEnd': onAudio(msg); break;
+      case 'filterOverlay': filterOverlay = msg.overlay; renderInfo(); dirty.spec = true; break;
       case 'error': $('status').textContent = `Error: ${msg.message}`; spec.inflight = false; break;
     }
   });

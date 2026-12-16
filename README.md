@@ -291,6 +291,38 @@ page cache).
 | `rftoolbench.extract.guardSeconds` | 0 | padding either side of the box |
 | `rftoolbench.extract.directory` | last used | where the save dialog starts |
 
+## Filter response
+
+**RF Toolbench: Show Filter Response** plots an FIR filter's magnitude, phase and group delay.
+
+- **Where the taps come from:**
+  - **Selected text:** select them in any editor and right-click. Accepted forms:
+    - a Python list or `np.array([...])`, or a NumPy repr;
+    - a C / C++ initialiser (`{...}`, `{{re, im}, ...}` pairs, `std::complex<float>(1, 2)`, `CMPLXF(1, 2)`, `1.0f + 2.0f*I`);
+    - a MATLAB vector (`[a b c]`, `...` continuations);
+    - a plain list, one per line or comma-separated.
+  - **Complex values:** written as `1+2j`, `1+2i` or `complex(1, 2)`.
+  - **A file:** right-click a `.npy`, `.npz`, `.txt`, `.csv`, `.taps`, `.fir` or `.coe` in the explorer.
+  - **Pasted:** with nothing selected, the active document is used if it is just a list of taps; otherwise you are asked to
+    paste them.
+- **Sample rate:** the frequency axis is at the open recording's rate, or the last rate you typed in the panel (SI suffixes,
+  `1` for cycles / sample).
+- **The plot:**
+  - real taps are plotted from 0 to fs/2; complex taps from -fs/2 to fs/2, so an asymmetric response shows both sides;
+  - magnitude is relative to the peak, in dB or linear;
+  - group delay is hidden where the response is 40 dB under its peak.
+- **Measurements:**
+  - the peak, and the gain at DC;
+  - the -3 dB edges of the passband around the peak;
+  - on each side, the stopband: its attenuation (the peak over the highest lobe beyond the first null) and its edge (where the
+    response first falls to that lobe's level);
+  - whether the filter is linear phase, and its delay.
+- **Values:** edges and lobes are refined on the exact response, not just read off the plotted grid, so they are accurate to
+  well under 0.1 dB.
+- **Overlay on a recording:** with a recording open, *Overlay on* draws the response (at that recording's rate) on its
+  spectrum, centred on the frequency you give, with 0 dB at the top of the plot. This shows what the filter would keep.
+  Click the green *filter* chip in the viewer to remove it.
+
 ## How it works
 
 ```
@@ -332,6 +364,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `formats`, `formats_edge` | SigMF, `.sdriq`, WAV / RF64, raw, sidecars, file-name metadata, and broken or odd files |
 | `codegen` | *Copy as code*: offsets for every format; the Python, C and Octave snippets run and checked against the viewer's reader (each skipped if that language is not installed; `RFTB_PYTHON` picks a Python with NumPy) |
 | `runner` | `${output}` and its sidecar, rerun-on-save bindings, and the whole Run tool flow through the editor with a stand-in `vscode` module whose terminal runs the command |
+| `filter` | filter taps parsed from Python, NumPy, C, C++, MATLAB and plain lists (and `.npy`); the response of a moving average and of windowed-sinc low-passes against closed forms and the exact response (within 0.1 dB); complex taps; the panel and overlay through the `vscode` stand-in |
 | `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |

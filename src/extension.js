@@ -1,5 +1,6 @@
 'use strict';
 const vscode = require('vscode');
+const { FilterPanel } = require('./filterpanel');
 const { IqEditorProvider } = require('./editor');
 const { Pool } = require('./dsp/pool');
 
@@ -9,6 +10,7 @@ function activate(context) {
   pool = new Pool(vscode.workspace.getConfiguration('rftoolbench').get('workers', 0));
   const provider = new IqEditorProvider(context, pool);
   const options = { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: true };
+  const filterPanel = new FilterPanel(provider, context.extensionUri);
   context.subscriptions.push(
     vscode.window.registerCustomEditorProvider('rftoolbench.iqViewer', provider, options),
     vscode.window.registerCustomEditorProvider('rftoolbench.iqViewerOptional', provider, options),
@@ -21,6 +23,7 @@ function activate(context) {
     vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('rftoolbench.autoReload')) provider.autoReloadChanged(); }),
     vscode.commands.registerCommand('rftoolbench.stopRerun', () => provider.stopRerun()),
     provider,
+    vscode.commands.registerCommand('rftoolbench.showFilterResponse', (uri) => filterPanel.show(uri)),
     { dispose: () => pool.dispose() },
   );
 }

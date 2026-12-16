@@ -190,3 +190,5 @@ kbd {
 #listenmode { font-size: 11px; }
 #listennote { color: var(--axis-fg); font-size: 11px; align-self: center; }
 #tdperiod { width: 8.5em; }
+
+.chip.filter { cursor: pointer; color: #78ff8c; border: 1px solid rgba(120, 255, 140, 0.5); }

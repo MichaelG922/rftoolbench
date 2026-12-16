@@ -128,6 +128,12 @@
         "category": "RF Toolbench"
       },
       {
+        "command": "rftoolbench.showFilterResponse",
+        "title": "Show Filter Response",
+        "category": "RF Toolbench",
+        "icon": "$(pulse)"
+      },
+      {
         "command": "rftoolbench.openCandidates",
         "title": "Show Candidates on Their Recording",
         "category": "RF Toolbench"
@@ -143,6 +149,18 @@
           "command": "rftoolbench.openCandidates",
           "when": "resourceExtname == .json",
           "group": "navigation@91"
+        },
+        {
+          "command": "rftoolbench.showFilterResponse",
+          "when": "resourceExtname =~ /^\\.(npy|npz|txt|csv|taps|fir|coe)$/",
+          "group": "navigation@92"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "rftoolbench.showFilterResponse",
+          "when": "editorHasSelection",
+          "group": "navigation@90"
         }
       ],
       "commandPalette": [
