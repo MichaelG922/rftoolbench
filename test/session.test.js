@@ -180,6 +180,21 @@ test('viewState refuses what it cannot restore, and drops a bad colour range alo
   assert.strictEqual(viewState({ ...ok, rangeBinHz: 0 }).rangeBinHz, null);
 });
 
+test('reload: the webview gets the new recording info; work on every channel is abandoned; a failure is reported', async (t) => {
+  let desc = null;
+  const { s, of, pool } = setup(t);
+  desc = s.getDesc();
+  const gens = [s.channel, s.overviewChannel, s.scanChannel, s.persistChannel].map((c) => pool.generation(c));
+  s.getDesc = () => ({ ...desc, sampleCount: desc.sampleCount / 2 });
+  s.reload();
+  const [m] = of('reload');
+  assert.strictEqual(m.info.sampleCount, desc.sampleCount / 2);
+  assert.strictEqual(m.info.fileName, 'shown-name.cf32');
+  assert.deepStrictEqual([s.channel, s.overviewChannel, s.scanChannel, s.persistChannel].map((c) => pool.generation(c)), gens.map((g) => g + 1));
+  s.reloadFailed('gone');
+  assert.deepStrictEqual(of('reloadError').map((x) => x.message), ['gone']);
+});
+
 test('error page: escapes the message, offers fixes, and posts its buttons', () => {
   const html = errorHtml('a<b>.sigmf-data', 'x.sigmf-meta is not valid JSON (<oops> & "more")', "default-src 'none'", 'N0NCE', { metaPath: '/x.sigmf-meta' });
   assert.ok(!html.includes('<oops>') && html.includes('&lt;oops&gt; &amp; &quot;more&quot;'));

@@ -150,6 +150,12 @@ class Pool {
     return m.result;
   }
 
+  /** Closes the workers' open handles on `dataPath` (all files when omitted): after the file was rewritten or replaced, the next
+   *  job reads the new one. Messages to a worker are handled in order, so a job queued after this sees the new file. */
+  closeFiles(dataPath) {
+    for (const w of this.workers) w.postMessage({ type: 'close', dataPath });
+  }
+
   dispose() {
     this.disposed = true;
     const workers = this.workers;

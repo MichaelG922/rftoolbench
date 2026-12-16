@@ -27,7 +27,10 @@ parentPort.on('message', (msg) => {
       ioLock = { array: generations, index: generations.length - 1 };
       return;
     }
-    if (msg.type === 'close') { for (const r of readers.values()) r.close(); readers.clear(); return; }
+    if (msg.type === 'close') { // all files, or one (it changed on disk: the next job opens it afresh)
+      for (const [key, r] of readers) if (!msg.dataPath || r.desc.dataPath === msg.dataPath) { r.close(); readers.delete(key); }
+      return;
+    }
     if (msg.type === 'rows') {
       const cancelled = () => Atomics.load(generations, msg.channel) !== msg.generation;
       const out = computeRows(readerFor(msg.desc), msg.desc, msg.plan, msg.rows, cancelled);

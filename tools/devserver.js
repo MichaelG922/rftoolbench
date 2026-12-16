@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const formats = require('../src/iq/formats');
+const { RecordingWatcher, watchedPaths } = require('../src/watch');
 const { parseDatatype } = require('../src/iq/datatypes');
 const { Pool } = require('../src/dsp/pool');
 const { ViewerSession, viewerHtml } = require('../src/session');
@@ -98,6 +99,15 @@ function main() {
       },
     });
   };
+
+  // as the extension does (rftoolbench.autoReload): a change on disk refreshes the open page in place
+  const watcher = new RecordingWatcher(watchedPaths(desc), () => {
+    try { desc = describe(o); } catch (e) { if (session) session.reloadFailed(e.message); console.log('[reload failed]', e.message); return; }
+    pool.closeFiles(desc.dataPath);
+    watcher.setPaths(watchedPaths(desc));
+    if (session) session.reload();
+    console.log(`[reloaded] ${desc.sampleCount} samples`);
+  });
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');

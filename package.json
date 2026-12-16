@@ -196,6 +196,11 @@
           ],
           "markdownDescription": "Largest FFT the automatic resolution may pick when zoomed in on frequency. Larger sizes resolve narrower signals but cost more memory and time per row."
         },
+        "rftoolbench.autoReload": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Refresh an open recording when its file (or its `.sigmf-meta` / sidecar) changes on disk, e.g. when a script writes it again, keeping the zoom, selection and markers. A file that keeps growing updates every 2 s, and the view follows its end when it was showing the end."
+        },
         "rftoolbench.rememberView": {
           "type": "boolean",
           "default": true,

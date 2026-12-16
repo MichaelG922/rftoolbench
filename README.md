@@ -78,6 +78,14 @@ number of samples opens with a note suggesting the datatype may be wrong.
     frequency span.
   - Clicking a bar zooms to that band.
   - Markers and your bands are kept per recording in the workspace, not written next to the recording.
+- **Changes on disk reload in place:** when the recording, its `.sigmf-meta` or its sidecar changes, for example because your
+  script wrote it again, the viewer reads it again.
+  - **Kept:** zoom, playhead, selection, markers and an open Time / IQ view, clamped to the new length.
+  - **A growing file** (a capture still being written) updates every 2 s. If the view was showing the end, it follows the new
+    end; the whole recording stays whole.
+  - **An unreadable file** (deleted, emptied, half written) keeps showing the last version, with a note in the info bar. It
+    reloads when the file is readable again.
+  - `rftoolbench.autoReload: false` turns this off.
 - **Reopening a recording** brings back its zoom, playhead and colour range, also kept per recording in the workspace.
   - They are skipped when the recording's sample rate or length has changed since (edited metadata), so an old view is never
     forced onto different data.
@@ -305,6 +313,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `util`, `datatypes` | SI parsing / formatting; every sample datatype, both byte orders, aligned and unaligned |
 | `formats`, `formats_edge` | SigMF, `.sdriq`, WAV / RF64, raw, sidecars, file-name metadata, and broken or odd files |
 | `codegen` | *Copy as code*: offsets for every format; the Python, C and Octave snippets run and checked against the viewer's reader (each skipped if that language is not installed; `RFTB_PYTHON` picks a Python with NumPy) |
+| `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |
 | `demod` | FM, AM, USB, LSB demodulation of known tones; sideband rejection; audio made in chunks matching audio made whole |

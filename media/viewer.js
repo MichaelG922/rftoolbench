@@ -1755,6 +1755,7 @@
 
   // ---------- host messages ----------
   function onInit(msg) {
+    reloadNote = null;
     info = msg.info;
     fill($('window'), msg.windows, ui.window);
     ui.colormap = ui.colormap || msg.settings.colormap;
@@ -1802,6 +1803,37 @@
     requestOverview();
   }
 
+  /** The recording changed on disk (src/watch.js): keep the view, playhead, selection and marks, clamped to the new recording.
+   *  When the view showed the end of a recording that grew, it follows the new end (the whole recording stays whole). */
+  let reloadNote = null; // {text, title, warn}: the info bar's note after the file changed on disk
+  function onReload(msg) {
+    const old = info;
+    info = msg.info;
+    stopListening();
+    reloadNote = { text: `reloaded ${new Date().toLocaleTimeString()}`, title: 'The file changed on disk and was read again (rftoolbench.autoReload)' };
+    renderInfo();
+    if (info.missing.length) { $('status').textContent = `Reloaded: unknown ${info.missing.join(' and ')} (Metadata…)`; return; }
+    let v = view || fullView();
+    const tol = 2 / (info.sampleRate || 1);
+    if (old && view && info.duration > old.duration && view.t1 >= old.duration - tol) {
+      const span = view.t1 - view.t0;
+      v = view.t0 <= tol ? { ...view, t0: 0, t1: info.duration } : { ...view, t0: info.duration - span, t1: info.duration };
+    }
+    if (old && view && (info.sampleRate !== old.sampleRate) && view.f1 - view.f0 >= old.sampleRate * 0.999) v = { ...v, f0: -info.sampleRate / 2, f1: info.sampleRate / 2 };
+    view = clampView(v);
+    play.t = Math.min(play.t, info.duration);
+    if (sel && sel.t0 >= info.duration) { sel = null; closeTimeDomain(); }
+    else if (sel) sel = { ...sel, t1: Math.min(sel.t1, info.duration) };
+    showSelection();
+    cur = prev = null; mini.im = null; spec.holdKey = ''; pframes.want = ''; pframes.msg = null;
+    setTime(play.t);
+    Object.keys(dirty).forEach((k) => (dirty[k] = true));
+    requestView(); requestSpectrum(); requestOverview();
+    if (sel) requestMeasure();
+    if (sel && !$('tdpanel').hidden) openTimeDomain();
+    persist();
+  }
+
   function renderInfo() {
     const el = $('info');
     el.innerHTML = '';
@@ -1816,12 +1848,18 @@
     if (info.datetime) add(info.datetime.replace('T', ' '), src('datetime'));
     for (const n of info.notes) add('note', n, 'chip warn');
     for (const m of info.missing) add(`${m} unknown`, 'use Metadata…', 'chip warn');
+    if (reloadNote) add(reloadNote.text, reloadNote.title, reloadNote.warn ? 'chip warn' : 'chip');
   }
 
   window.addEventListener('message', (e) => {
     const msg = e.data;
     switch (msg.type) {
       case 'init': onInit(msg); break;
+      case 'reload': onReload(msg); break;
+      case 'reloadError':
+        reloadNote = { text: 'file unreadable: showing it as it was', title: `The file changed on disk and cannot be read now: ${msg.message}. It reloads when it is readable again.`, warn: true };
+        if (info) renderInfo();
+        break;
       case 'plan':
         if (msg.viewId !== viewId) break;
         if (cur && cur.count) prev = cur;

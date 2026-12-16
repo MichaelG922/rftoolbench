@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const vscode = require('vscode');
 const formats = require('./iq/formats');
 const numpy = require('./iq/numpy');
+const { RecordingWatcher, watchedPaths } = require('./watch');
 const { parseDatatype } = require('./iq/datatypes');
 const { ViewerSession, viewerHtml, errorHtml, viewState } = require('./session');
 const { parseSi, formatHz } = require('./util');
@@ -181,6 +182,7 @@ class IqEditorProvider {
       },
     });
     document.sessions.add(session);
+    this.watch(document);
     this.documents.add(document);
     const sub = webview.onDidReceiveMessage((m) => session.handle(m));
     const track = () => { if (panel.active) this.active = document; };
@@ -189,7 +191,7 @@ class IqEditorProvider {
     panel.onDidDispose(() => {
       sub.dispose(); viewState.dispose();
       document.sessions.delete(session);
-      if (!document.sessions.size) this.documents.delete(document);
+      if (!document.sessions.size) { this.documents.delete(document); if (document.watcher) { document.watcher.dispose(); document.watcher = null; } }
       session.dispose();
       if (this.active === document && !document.sessions.size) this.active = null;
     });
@@ -335,6 +337,26 @@ class IqEditorProvider {
     term.sendText(command);
   }
 
+  /** Starts watching an open recording's files (rftoolbench.autoReload), once per document. */
+  watch(document) {
+    if (document.watcher || !vscode.workspace.getConfiguration('rftoolbench').get('autoReload', true)) return;
+    document.watcher = new RecordingWatcher(watchedPaths(document.desc), () => this.reloadDocument(document));
+  }
+
+  /** The recording's files changed on disk: read its description again and refresh every viewer of it in place. */
+  reloadDocument(document) {
+    const old = document.desc;
+    let desc;
+    try { desc = carryEntered(old, formats.describe(old.dataPath, { member: old.member })); } catch (e) {
+      for (const s of document.sessions) s.reloadFailed(e.message);
+      return;
+    }
+    this.pool.closeFiles(desc.dataPath);
+    document.desc = desc;
+    if (document.watcher) document.watcher.setPaths(watchedPaths(desc));
+    for (const s of document.sessions) s.reload();
+  }
+
   async editMetadata(document = this.active) {
     if (document && !document.desc) { vscode.window.showWarningMessage(`RF Toolbench: ${path.basename(document.uri.fsPath)} could not be read: ${document.error}`); return; }
     if (!document) { vscode.window.showWarningMessage('RF Toolbench: open a recording in the IQ viewer first.'); return; }
@@ -347,6 +369,16 @@ class IqEditorProvider {
     document.desc = desc;
     for (const s of document.sessions) s.init();
   }
+}
+
+/** Metadata typed in for this session only ("Just this session") still applies to a re-read descriptor. -> `desc`. */
+function carryEntered(old, desc) {
+  const fields = ['datatype', 'sampleRate', 'centerFreq'].filter((f) => old.sources[f] === 'entered' && old[f] !== null);
+  if (!fields.length) return desc;
+  for (const f of fields) { desc[f] = old[f]; desc.sources[f] = 'entered'; }
+  desc.sampleCount = desc.datatype ? Math.floor(desc.dataBytes / desc.datatype.sampleBytes) : 0;
+  desc.missing = [!desc.datatype && 'datatype', !desc.sampleRate && 'sampleRate'].filter(Boolean);
+  return desc;
 }
 
 /** Asks for whatever is missing (or, with `all`, everything editable) and offers to save it as a sidecar. -> new descriptor,

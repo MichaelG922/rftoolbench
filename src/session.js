@@ -245,6 +245,19 @@ class ViewerSession {
     this.post({ type: 'persist', reqId: msg.reqId, plan: parts[0].plan, hist, levels: msg.levels, lo: msg.lo, hi: msg.hi, frames, sampled: avail > frames });
   }
 
+  /** The recording changed on disk (or its metadata did): the webview keeps its view, selection and marks, clamped to the new
+   *  recording, and asks for everything again. Work for the old file is abandoned. */
+  reload() {
+    this.audioId = 0;
+    for (const ch of [this.channel, this.overviewChannel, this.scanChannel, this.persistChannel]) this.pool.cancel(ch);
+    this.post({ type: 'reload', info: info(this.getDesc(), this.options.fileName) });
+  }
+
+  /** The recording changed on disk but can no longer be read (deleted, half written, broken metadata). */
+  reloadFailed(message) {
+    this.post({ type: 'reloadError', message });
+  }
+
   dispose() {
     this.audioId = 0;
     for (const ch of [this.channel, this.overviewChannel, this.scanChannel, this.persistChannel]) this.pool.releaseChannel(ch);
