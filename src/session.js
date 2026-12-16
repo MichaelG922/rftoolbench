@@ -20,11 +20,24 @@ const AUDIO_AHEAD_S = 1.5; // compute at most this far ahead of what the webview
 const AUDIO_IN_FLIGHT = 3; // chunks computed at once (on different workers)
 const AUDIO_SILENT_MS = 5000; // end a stream when the webview has reported no playback position for this long
 
+/** A saved view (webview -> host -> workspace -> webview), reduced to what the viewer restores, or null if it is not one:
+ *  {view: {t0, t1, f0, f1}, t, sampleRate, sampleCount (the recording it was saved for), dbMin, dbMax, rangeBinHz (or null)}. */
+function viewState(s) {
+  const num = (x) => typeof x === 'number' && Number.isFinite(x);
+  if (!s || typeof s !== 'object' || !s.view || !['t0', 't1', 'f0', 'f1'].every((k) => num(s.view[k]))) return null;
+  if (!(s.view.t1 > s.view.t0 && s.view.f1 > s.view.f0) || !num(s.t) || !(s.sampleRate > 0) || !(s.sampleCount > 0)) return null;
+  const range = num(s.dbMin) && num(s.dbMax) && s.dbMax > s.dbMin;
+  return {
+    view: { t0: s.view.t0, t1: s.view.t1, f0: s.view.f0, f1: s.view.f1 }, t: s.t, sampleRate: s.sampleRate, sampleCount: s.sampleCount,
+    dbMin: range ? s.dbMin : null, dbMax: range ? s.dbMax : null, rangeBinHz: range && s.rangeBinHz > 0 ? s.rangeBinHz : null,
+  };
+}
+
 class ViewerSession {
   /** @param pool  dsp/pool.Pool
    *  @param getDesc  () -> the recording's current descriptor (it changes when metadata is edited)
    *  @param post  (msg) -> sends to the webview
-   *  @param options  {fileName, maxFft: () -> number, settings: () -> {colormap}, loadMarks, candidatesFile: () -> path|null and
+   *  @param options  {fileName, maxFft: () -> number, settings: () -> {colormap}, loadMarks, loadView (a saved viewState), candidatesFile: () -> path|null and
    *                   rememberCandidates: (path|null) -> the candidates file shown over this recording, pickCandidates: async ()
    *                   -> path|null (a file dialog), handlers: {type: async (msg) => ...}} */
   constructor(pool, getDesc, post, options) {
@@ -43,6 +56,7 @@ class ViewerSession {
     this.post({
       type: 'init', info: info(this.getDesc(), this.options.fileName), settings: this.options.settings(), windows: WINDOWS,
       marks: this.options.loadMarks ? this.options.loadMarks() : null,
+      viewState: this.options.loadView ? viewState(this.options.loadView()) : null,
     });
     const file = this.options.candidatesFile && this.options.candidatesFile();
     if (file) this.showCandidates(file, true);
@@ -452,4 +466,4 @@ function errorHtml(fileName, message, csp, nonce, { metaPath = null } = {}) {
 </body></html>`;
 }
 
-module.exports = { ViewerSession, viewerHtml, errorHtml, errorHints, SHORTCUTS };
+module.exports = { ViewerSession, viewerHtml, errorHtml, errorHints, SHORTCUTS, viewState };

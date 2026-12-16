@@ -59,6 +59,10 @@ number of samples opens with a note suggesting the datatype may be wrong.
     frequency span.
   - Clicking a bar zooms to that band.
   - Markers and your bands are kept per recording in the workspace, not written next to the recording.
+- **Reopening a recording** brings back its zoom, playhead and colour range, also kept per recording in the workspace.
+  - They are skipped when the recording's sample rate or length has changed since (edited metadata), so an old view is never
+    forced onto different data.
+  - **0** or a double-click on the waterfall shows the whole recording again. `rftoolbench.rememberView: false` turns this off.
 - **Time axis:** *relative* seconds, or *UTC* wall clock (HH:MM:SS with the fraction under it) when the start time is known.
   The selection's start and end follow the same choice.
 - **Overview:** a minimap of the whole recording in the waterfall's top-right corner, with the current view boxed and the

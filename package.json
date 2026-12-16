@@ -190,6 +190,11 @@
           ],
           "markdownDescription": "Largest FFT the automatic resolution may pick when zoomed in on frequency. Larger sizes resolve narrower signals but cost more memory and time per row."
         },
+        "rftoolbench.rememberView": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Reopen each recording where you left it: zoom, playhead and colour range, kept per recording in the workspace (not next to the recording). Ignored when the recording's sample rate or length has changed since. Press `0` for the whole recording."
+        },
         "rftoolbench.workers": {
           "type": "integer",
           "default": 0,

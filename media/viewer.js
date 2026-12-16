@@ -87,7 +87,21 @@
   }
   new ResizeObserver(resize).observe($('plots'));
 
+  // the view per recording, kept by the host (rftoolbench.rememberView) so it survives closing the tab: sent once changes settle
+  let viewSaveTimer = null;
+  function saveView() {
+    clearTimeout(viewSaveTimer); viewSaveTimer = null;
+    if (!info || info.missing.length || !view) return;
+    vscode.postMessage({ type: 'saveView', state: {
+      view, t: play.t, sampleRate: info.sampleRate, sampleCount: info.sampleCount, dbMin: ui.dbMin, dbMax: ui.dbMax, rangeBinHz: ui.rangeBinHz,
+    } });
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden && (viewSaveTimer || play.playing)) saveView(); });
+  window.addEventListener('pagehide', () => { if (viewSaveTimer || play.playing) saveView(); });
+
   function persist() {
+    clearTimeout(viewSaveTimer);
+    viewSaveTimer = setTimeout(saveView, 400);
     vscode.setState({
       fileName: info && info.fileName, view, t: play.t, fft: ui.fft, window: ui.window, detail: ui.detail, rowmode: ui.rowmode,
       colormap: ui.colormap, colormapChosen: ui.colormapChosen, dbMin: ui.dbMin, dbMax: ui.dbMax, rangeBinHz: ui.rangeBinHz, speed: ui.speed,
@@ -714,6 +728,7 @@
     dirty.overlay = dirty.mini = true;
     if (td.data) dirty.td = true;
     requestSpectrum();
+    if (!play.playing) persist(); // a click or a scrub; while playing, pausing saves
   }
 
   function setPlaying(on) {
@@ -1760,9 +1775,16 @@
       $('status').textContent = `Unknown ${info.missing.join(' and ')}: use Metadata… to set ${info.missing.length > 1 ? 'them' : 'it'}.`;
       return;
     }
+    // the tab's own state first (it is the newest); else the view saved for this recording, if the recording has not changed since
     const sameFile = saved.fileName === info.fileName && saved.view;
-    view = clampView(sameFile ? saved.view : fullView());
-    if (!sameFile) { play.t = 0; rangeFitted = false; }
+    const stored = !sameFile && msg.viewState && msg.viewState.sampleRate === info.sampleRate && msg.viewState.sampleCount === info.sampleCount
+      ? msg.viewState : null;
+    view = clampView(sameFile ? saved.view : stored ? stored.view : fullView());
+    if (stored) {
+      play.t = Math.min(Math.max(0, stored.t), info.duration);
+      if (stored.dbMin !== null) { ui.dbMin = stored.dbMin; ui.dbMax = stored.dbMax; ui.rangeBinHz = stored.rangeBinHz; }
+      rangeFitted = stored.dbMin !== null;
+    } else if (!sameFile) { play.t = 0; rangeFitted = false; }
     if (ui.dbMin !== null) showRange();
     setTime(play.t);
     Object.keys(dirty).forEach((k) => (dirty[k] = true));

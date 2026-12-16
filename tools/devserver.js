@@ -66,7 +66,7 @@ const SHIM = `
   window.acquireVsCodeApi = () => ({
     postMessage: (m) => { window.__devLog.push(m.type); fetch('/msg', { method: 'POST', body: JSON.stringify(m) }); },
     getState: () => state,
-    setState: (s) => { state = s; },
+    setState: (s) => { state = s; window.__devState = s; },
   });
 })();`;
 
@@ -77,12 +77,13 @@ function main() {
   const clients = new Set();
   let session = null;
   let marks = null; // markers / bands, kept for the server's lifetime
+  let savedView = null; // zoom, playhead, colour range (rftoolbench.rememberView): reloading the page reopens where it was
   let candidatesFile = o.candidates || null; // shown at start; "Candidates…" (no dialog here) loads --candidates again
   const post = (m) => { const line = `data: ${encode(m)}\n\n`; for (const c of clients) c.write(line); };
   const newSession = () => {
     if (session) session.dispose();
     session = new ViewerSession(pool, () => desc, post, {
-      fileName: path.basename(o.file), maxFft: () => 262144, settings: () => ({ colormap: 'nightfire' }), loadMarks: () => marks,
+      fileName: path.basename(o.file), maxFft: () => 262144, settings: () => ({ colormap: 'nightfire' }), loadMarks: () => marks, loadView: () => savedView,
       candidatesFile: () => candidatesFile, rememberCandidates: (f) => { candidatesFile = f; },
       pickCandidates: async () => o.candidates || (console.log('[pickCandidates] start with --candidates FILE'), null),
       handlers: {
@@ -90,6 +91,7 @@ function main() {
         editMetadata: () => console.log('[editMetadata] (use --sample-rate / --center / --datatype)'),
         extract: (m) => { console.log(`[extract]\n${JSON.stringify(m.candidate)}`); post({ type: 'devExtract', candidate: m.candidate }); },
         error: (m) => console.error('[webview error]', m.message),
+        saveView: (m) => { savedView = m.state; },
         saveMarks: (m) => { marks = { markers: m.markers, bands: m.bands, mask: m.mask || null }; },
       },
     });

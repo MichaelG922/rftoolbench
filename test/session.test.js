@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { ViewerSession, errorHtml, errorHints } = require('../src/session');
+const { ViewerSession, errorHtml, errorHints, viewState } = require('../src/session');
 const { Pool } = require('../src/dsp/pool');
 const { describe } = require('../src/iq/formats');
 const { tmpdir, tones, encode } = require('./fixtures');
@@ -153,6 +153,31 @@ test('dispose releases the session\'s four channels for reuse', (t) => {
   s.dispose();
   assert.deepStrictEqual([...pool.freeChannels].sort(), mine.sort());
   s.dispose = () => {}; // already done (the t.after hook calls it again)
+});
+
+test('init carries the saved view for this recording, cleaned; none when nothing is saved', async (t) => {
+  const stored = { view: { t0: 0.1, t1: 0.2, f0: -1e5, f1: 2e5 }, t: 0.15, sampleRate: FS, sampleCount: 1 << 17, dbMin: -90, dbMax: -20, rangeBinHz: 977, extra: 'x' };
+  const { s, of } = setup(t, { options: { loadView: () => stored } });
+  await s.handle({ type: 'ready' });
+  const { extra, ...clean } = stored;
+  assert.deepStrictEqual(of('init')[0].viewState, clean);
+  const none = setup(t);
+  await none.s.handle({ type: 'ready' });
+  assert.strictEqual(none.of('init')[0].viewState, null);
+});
+
+test('viewState refuses what it cannot restore, and drops a bad colour range alone', () => {
+  const ok = { view: { t0: 0, t1: 1, f0: -5, f1: 5 }, t: 0.5, sampleRate: 1e6, sampleCount: 1e6, dbMin: -90, dbMax: -20, rangeBinHz: 100 };
+  assert.ok(viewState(ok));
+  for (const bad of [null, 'x', 42, {}, { ...ok, view: null }, { ...ok, view: { ...ok.view, t1: NaN } }, { ...ok, view: { ...ok.view, t1: 0 } },
+    { ...ok, view: { ...ok.view, f0: '1' } }, { ...ok, t: undefined }, { ...ok, sampleRate: 0 }, { ...ok, sampleCount: -1 }]) {
+    assert.strictEqual(viewState(bad), null, JSON.stringify(bad));
+  }
+  for (const range of [{ dbMin: null, dbMax: -20 }, { dbMin: -20, dbMax: -90 }, { dbMin: -90, dbMax: Infinity }]) {
+    const v = viewState({ ...ok, ...range });
+    assert.ok(v && v.dbMin === null && v.dbMax === null && v.rangeBinHz === null, JSON.stringify(range));
+  }
+  assert.strictEqual(viewState({ ...ok, rangeBinHz: 0 }).rangeBinHz, null);
 });
 
 test('error page: escapes the message, offers fixes, and posts its buttons', () => {

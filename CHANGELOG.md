@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- **Reopen where you left off:** each recording's zoom, playhead and colour range are kept in the workspace and restored when
+  it is opened again (`rftoolbench.rememberView`, on by default; skipped if the sample rate or length has changed).
 - **Time / IQ signal identification:** amplitude, instantaneous frequency and unwrapped phase plots with zoom; a symbol rate
   estimated from spectral lines (power envelope for PSK / QAM / ASK, frequency transitions for FSK), typed, or measured by
   dragging across N symbols; a symbol timing grid aligned by maximum-energy timing; an eye diagram; line spectra of |x|²,

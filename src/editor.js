@@ -9,13 +9,15 @@ const crypto = require('crypto');
 const vscode = require('vscode');
 const formats = require('./iq/formats');
 const { parseDatatype } = require('./iq/datatypes');
-const { ViewerSession, viewerHtml, errorHtml } = require('./session');
+const { ViewerSession, viewerHtml, errorHtml, viewState } = require('./session');
 const { parseSi, formatHz } = require('./util');
 const extract = require('./extract');
 const tools = require('./tools');
 const candidates = require('./candidates');
 
 const candidatesKey = (dataPath) => `rftoolbench.candidates:${dataPath}`;
+const viewKey = (dataPath) => `rftoolbench.view:${dataPath}`;
+const rememberView = () => vscode.workspace.getConfiguration('rftoolbench').get('rememberView', true);
 const JSON_FILTER = { 'Candidates (JSON)': ['json'], 'All files': ['*'] };
 
 class IqDocument {
@@ -137,6 +139,8 @@ class IqEditorProvider {
       settings: () => ({ colormap: vscode.workspace.getConfiguration('rftoolbench').get('colormap', 'nightfire') }),
       // markers and band labels, per recording, kept in the workspace (not written next to the recording)
       loadMarks: () => this.context.workspaceState.get(`rftoolbench.marks:${document.desc.dataPath}`, null),
+      // zoom, playhead and colour range, per recording, also in the workspace
+      loadView: () => (rememberView() ? this.context.workspaceState.get(viewKey(document.desc.dataPath), null) : null),
       candidatesFile: () => this.context.workspaceState.get(candidatesKey(document.desc.dataPath), null),
       rememberCandidates: (file) => this.context.workspaceState.update(candidatesKey(document.desc.dataPath), file || undefined),
       pickCandidates: () => this.pickCandidates(document),
@@ -149,6 +153,7 @@ class IqEditorProvider {
         extract: (msg) => this.extract(document, msg.candidate),
         extractAll: (msg) => this.extractAll(document, msg.items),
         runTool: (msg) => this.runTool(document, msg.candidate),
+        saveView: (msg) => (rememberView() ? this.context.workspaceState.update(viewKey(document.desc.dataPath), viewState(msg.state)) : undefined),
         saveMarks: (msg) => this.context.workspaceState.update(`rftoolbench.marks:${document.desc.dataPath}`, { markers: msg.markers, bands: msg.bands, mask: msg.mask || null }),
         error: (msg) => console.error('rftoolbench webview:', msg.message),
       },
