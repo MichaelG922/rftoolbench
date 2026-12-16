@@ -9,7 +9,7 @@ extract any time × frequency box to a narrowband SigMF file. Everything runs in
 Open a recording from the Explorer:
 
 - **Opens in the viewer by default:** `.sigmf-meta` / `.sigmf-data`, `.cu8`, `.cs8` / `.ci8`, `.cs16` / `.ci16` / `.sc16`,
-  `.cf32` / `.fc32` / `.cfile`, and SDRangel `.sdriq`.
+  `.cf32` / `.fc32` / `.cfile`, SDRangel `.sdriq`, and NumPy `.npy` / `.npz`.
 - **Via right-click → *Open in RF Toolbench IQ Viewer*:** `.wav` (2-channel IQ WAV), `.raw`, `.iq`, `.bin`, `.dat`.
 
 | Format | Sample rate / centre / start time from |
@@ -18,6 +18,19 @@ Open a recording from the Explorer:
 | `.sdriq` | its 32-byte header (16- or 24-bit) |
 | IQ WAV (RIFF / RF64; 8/16/24/32-bit PCM, float32) | rate from the header; centre / time from the `auxi` chunk, SDR# / SDR++ file names, or the sidecar |
 | raw (`.cu8 .cs8 .cs16 .cf32 …`) | the sidecar `<file>.meta.json`, else the file name |
+| NumPy `.npy` | sample format from its header; rate / centre from the sidecar or file name |
+| NumPy `.npz` (`np.savez`) | as `.npy`; scalars saved beside the samples give the rate and centre: `np.savez("cap.npz", iq=x, fs=2.4e6, fc=433.92e6)` |
+
+NumPy arrays are read in place, without conversion:
+- **Shapes and types:** a 1-D `complex64` / `complex128` array, or real `(N, 2)` pairs (I, Q) of `float32`, `float64`, `int8`,
+  `uint8`, `int16` or `int32`. A 1-D real array is shown as a real signal.
+- **Not supported:** `(2, N)`, Fortran-order `(N, 2)` and `np.savez_compressed` archives. Each is refused with the fix to apply.
+- **Several arrays in an `.npz`:** the viewer asks which one to show, complex arrays first. Each array keeps its own markers,
+  view and sidecar (`<file>.npz.<array>.meta.json`).
+- **Recognised scalar names:**
+  - sample rate: `fs`, `sample_rate`, `samp_rate`, `sr`, `rate`;
+  - centre frequency: `fc`, `center_freq`, `centre_freq`, `freq`, `f0`.
+  - A sidecar (from *Metadata…*) overrides them.
 
 The sidecar is a JSON file `<file>.meta.json` next to the recording (`sample_rate_hz`, `center_frequency_hz`, `datetime` (ISO 8601),
 plus `datatype` such as `ci16_le` for extension-less raw files). File-name patterns recognised: `…_855.7000MHz_10Msps.cs8`, rtl_433
@@ -221,7 +234,7 @@ The DSP is plain JavaScript on worker threads (`src/dsp/channelize.js`), so the 
 - Both stages stream, so the selection's length is limited by disk space, not memory. Results match `scipy.signal.decimate`
   (`ftype="fir"`) and `scipy.signal.resample_poly` to float32 precision.
 
-The reader takes the recording as it is (raw, WAV, `.sdriq` or SigMF), so nothing is converted first. The output is a
+The reader takes the recording as it is (raw, WAV, `.sdriq`, NumPy or SigMF), so nothing is converted first. The output is a
 cf32 SigMF pair with:
 - the box's centre as `core:frequency`,
 - the start time offset to the box,
@@ -275,6 +288,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 |---|---|
 | `util`, `datatypes` | SI parsing / formatting; every sample datatype, both byte orders, aligned and unaligned |
 | `formats`, `formats_edge` | SigMF, `.sdriq`, WAV / RF64, raw, sidecars, file-name metadata, and broken or odd files |
+| `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |
 | `demod` | FM, AM, USB, LSB demodulation of known tones; sideband rejection; audio made in chunks matching audio made whole |
 | `signal` | symbol rate, timing, eye, line spectra, CCDF, persistence and occupancy on synthetic BPSK / QPSK / FSK / noise |

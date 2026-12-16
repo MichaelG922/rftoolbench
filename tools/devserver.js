@@ -4,6 +4,7 @@
 // messages arrive over Server-Sent Events, typed arrays base64-encoded.
 //
 //   node tools/devserver.js <recording> [--port 8765] [--sample-rate 2.4M --center 100M --datatype ci16_le] [--candidates run/candidates.json]
+//                           [--member iq (which array of an .npz)]
 
 const http = require('http');
 const fs = require('fs');
@@ -27,14 +28,15 @@ function args(argv) {
     else if (a === '--center') out.centerFreq = parseSi(argv[++i]);
     else if (a === '--datatype') out.datatype = argv[++i];
     else if (a === '--candidates') out.candidates = argv[++i];
+    else if (a === '--member') out.member = argv[++i];
     else out.file = a;
   }
-  if (!out.file) { console.error('usage: node tools/devserver.js <recording> [--port N] [--sample-rate R --center F --datatype T] [--candidates FILE]'); process.exit(2); }
+  if (!out.file) { console.error('usage: node tools/devserver.js <recording> [--port N] [--sample-rate R --center F --datatype T] [--candidates FILE] [--member NAME (an .npz array)]'); process.exit(2); }
   return out;
 }
 
 function describe(o) {
-  const d = formats.describe(path.resolve(o.file));
+  const d = formats.describe(path.resolve(o.file), { member: o.member });
   if (o.datatype) { d.datatype = parseDatatype(o.datatype); d.sources.datatype = 'command line'; }
   if (o.sampleRate) { d.sampleRate = o.sampleRate; d.sources.sampleRate = 'command line'; }
   if (o.centerFreq !== undefined) { d.centerFreq = o.centerFreq; d.sources.centerFreq = 'command line'; }

@@ -8,6 +8,7 @@ const os = require('os');
 const crypto = require('crypto');
 const vscode = require('vscode');
 const formats = require('./iq/formats');
+const numpy = require('./iq/numpy');
 const { parseDatatype } = require('./iq/datatypes');
 const { ViewerSession, viewerHtml, errorHtml, viewState } = require('./session');
 const { parseSi, formatHz } = require('./util');
@@ -19,6 +20,17 @@ const candidatesKey = (dataPath) => `rftoolbench.candidates:${dataPath}`;
 const viewKey = (dataPath) => `rftoolbench.view:${dataPath}`;
 const rememberView = () => vscode.workspace.getConfiguration('rftoolbench').get('rememberView', true);
 const JSON_FILTER = { 'Candidates (JSON)': ['json'], 'All files': ['*'] };
+
+/** For an .npz holding several IQ arrays, asks which to show (dismissing it shows the first). -> its name, or undefined. */
+async function pickNpzArray(file) {
+  if (path.extname(file).toLowerCase() !== '.npz') return undefined;
+  const { arrays } = numpy.npzContents(file);
+  if (arrays.length < 2) return undefined;
+  const pick = await vscode.window.showQuickPick(arrays.map((a) => ({
+    label: a.name, description: `${a.descr} (${a.shape.join(', ')})`, detail: `${a.count.toLocaleString()} samples as ${a.code}`,
+  })), { title: `${path.basename(file)}: which array?`, placeHolder: 'The arrays that hold IQ samples' });
+  return pick ? pick.label : arrays[0].name;
+}
 
 class IqDocument {
   /** `error`: why the recording could not be described (the editor then shows an error page instead of the viewer). */
@@ -83,8 +95,11 @@ class IqEditorProvider {
   }
 
   async openCustomDocument(uri) {
-    let desc;
-    try { desc = formats.describe(uri.fsPath); } catch (e) { return new IqDocument(uri, null, e.message); }
+    let desc, member;
+    try {
+      member = await pickNpzArray(uri.fsPath);
+      desc = formats.describe(uri.fsPath, { member });
+    } catch (e) { const doc = new IqDocument(uri, null, e.message); doc.member = member; return doc; }
     if (desc.missing.length) desc = (await promptMetadata(desc)) || desc;
     return new IqDocument(uri, desc);
   }
@@ -105,7 +120,7 @@ class IqEditorProvider {
     const sub = webview.onDidReceiveMessage(async (m) => {
       if (m.type === 'retry') {
         let desc;
-        try { desc = formats.describe(file); } catch (e) {
+        try { desc = formats.describe(file, { member: document.member }); } catch (e) {
           document.error = e.message;
           this.showError(document, panel);
           sub.dispose();
@@ -138,9 +153,9 @@ class IqEditorProvider {
       maxFft: () => vscode.workspace.getConfiguration('rftoolbench').get('maxFftSize', 262144),
       settings: () => ({ colormap: vscode.workspace.getConfiguration('rftoolbench').get('colormap', 'nightfire') }),
       // markers and band labels, per recording, kept in the workspace (not written next to the recording)
-      loadMarks: () => this.context.workspaceState.get(`rftoolbench.marks:${document.desc.dataPath}`, null),
+      loadMarks: () => this.context.workspaceState.get(`rftoolbench.marks:${document.desc.key}`, null),
       // zoom, playhead and colour range, per recording, also in the workspace
-      loadView: () => (rememberView() ? this.context.workspaceState.get(viewKey(document.desc.dataPath), null) : null),
+      loadView: () => (rememberView() ? this.context.workspaceState.get(viewKey(document.desc.key), null) : null),
       candidatesFile: () => this.context.workspaceState.get(candidatesKey(document.desc.dataPath), null),
       rememberCandidates: (file) => this.context.workspaceState.update(candidatesKey(document.desc.dataPath), file || undefined),
       pickCandidates: () => this.pickCandidates(document),
@@ -153,8 +168,8 @@ class IqEditorProvider {
         extract: (msg) => this.extract(document, msg.candidate),
         extractAll: (msg) => this.extractAll(document, msg.items),
         runTool: (msg) => this.runTool(document, msg.candidate),
-        saveView: (msg) => (rememberView() ? this.context.workspaceState.update(viewKey(document.desc.dataPath), viewState(msg.state)) : undefined),
-        saveMarks: (msg) => this.context.workspaceState.update(`rftoolbench.marks:${document.desc.dataPath}`, { markers: msg.markers, bands: msg.bands, mask: msg.mask || null }),
+        saveView: (msg) => (rememberView() ? this.context.workspaceState.update(viewKey(document.desc.key), viewState(msg.state)) : undefined),
+        saveMarks: (msg) => this.context.workspaceState.update(`rftoolbench.marks:${document.desc.key}`, { markers: msg.markers, bands: msg.bands, mask: msg.mask || null }),
         error: (msg) => console.error('rftoolbench webview:', msg.message),
       },
     });
@@ -370,10 +385,10 @@ async function promptMetadata(desc, all = false) {
   if (!choice) return null;
   if (choice === 'Save') {
     formats.writeSidecar(desc.sidecarPath, fields);
-    return formats.describe(desc.dataPath);
+    return formats.describe(desc.dataPath, { member: desc.member });
   }
   // session only: re-describe, then lay the answers over it
-  const d = formats.describe(desc.dataPath);
+  const d = formats.describe(desc.dataPath, { member: desc.member });
   if (fields.datatype) { d.datatype = parseDatatype(fields.datatype); d.sources.datatype = 'entered'; }
   if (fields.sample_rate_hz) { d.sampleRate = fields.sample_rate_hz; d.sources.sampleRate = 'entered'; }
   if (fields.center_frequency_hz !== undefined) { d.centerFreq = fields.center_frequency_hz; d.sources.centerFreq = 'entered'; }

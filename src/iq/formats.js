@@ -2,7 +2,7 @@
 // Recording descriptors: where the samples are and what they mean. describe(path) reads only headers / metadata, never sample data.
 //
 // Supported: SigMF pairs (.sigmf-meta / .sigmf-data), SDRangel .sdriq, IQ WAV (RIFF / RF64; 8/16/24/32-bit PCM and float32,
-// optional SpectraVue 'auxi' chunk), and headerless raw files (.cu8 .cs8 .cs16 .cf32 .cfile ...). Metadata the file itself does not
+// optional SpectraVue 'auxi' chunk), NumPy .npy and uncompressed .npz arrays (numpy.js), and headerless raw files (.cu8 .cs8 .cs16 .cf32 .cfile ...). Metadata the file itself does not
 // carry comes, in order, from a sidecar "<file>.meta.json" (sample_rate_hz, center_frequency_hz, datetime, and for raw files
 // "datatype"), then from the file name (<f>MHz_<rate>Msps stems, rtl_433, gqrx, SDR#, SDR++ naming).
 
@@ -11,22 +11,28 @@ const path = require('path');
 const zlib = require('zlib');
 const { parseDatatype } = require('./datatypes');
 const { parseSi } = require('../util');
+const numpy = require('./numpy');
 
 const RAW_EXTENSIONS = {
   '.cu8': 'cu8', '.cs8': 'ci8', '.ci8': 'ci8', '.cs16': 'ci16_le', '.ci16': 'ci16_le', '.sc16': 'ci16_le',
   '.cf32': 'cf32_le', '.fc32': 'cf32_le', '.cfile': 'cf32_le',
 };
 
-/** -> descriptor {format, dataPath, metaPath, sidecarPath, dataOffset, datatype (parsed), sampleCount, sampleRate, centerFreq,
- *  datetime, annotations, sources {field: where it came from}, missing [fields still unknown]}. */
-function describe(filePath) {
+/** -> descriptor {format, dataPath, member (an .npz array's name, else null), key (dataPath, plus #member), metaPath, sidecarPath,
+ *  dataOffset, datatype (parsed), sampleCount, sampleRate, centerFreq, datetime, annotations, sources {field: where it came from},
+ *  missing [fields still unknown]}. opts.member: which array of an .npz (default: the first that is IQ). */
+function describe(filePath, opts = {}) {
   const ext = path.extname(filePath).toLowerCase();
   let d;
   if (ext === '.sigmf-meta' || ext === '.sigmf-data') d = describeSigmf(filePath);
   else if (ext === '.sdriq') d = describeSdriq(filePath);
   else if (ext === '.wav') d = describeWav(filePath);
+  else if (ext === '.npy') d = describeNpy(filePath);
+  else if (ext === '.npz') d = describeNpz(filePath, opts.member);
   else d = describeRaw(filePath);
   applySidecar(d);
+  for (const [field, value, source] of d.afterSidecar || []) set(d, field, value, source);
+  delete d.afterSidecar;
   applyFilename(d);
   finalise(d);
   return d;
@@ -34,7 +40,7 @@ function describe(filePath) {
 
 function base(format, dataPath) {
   return {
-    format, dataPath, metaPath: null, sidecarPath: dataPath + '.meta.json', dataOffset: 0, dataBytes: null, datatype: null,
+    format, dataPath, member: null, key: dataPath, metaPath: null, sidecarPath: dataPath + '.meta.json', dataOffset: 0, dataBytes: null, datatype: null,
     sampleCount: 0, sampleRate: null, centerFreq: null, datetime: null, annotations: [], sources: {}, missing: [], notes: [],
   };
 }
@@ -155,6 +161,49 @@ function describeWav(filePath) {
   } finally {
     fs.closeSync(fd);
   }
+  return d;
+}
+
+function useNpy(d, a, source) {
+  d.datatype = parseDatatype(a.code);
+  d.sources.datatype = source;
+  d.dataOffset = a.dataOffset;
+  d.dataBytes = a.count * d.datatype.sampleBytes;
+  if (a.real) d.notes.push(`real-valued array (${a.descr}): shown as I with Q = 0, so the spectrum is mirrored about 0 Hz`);
+}
+
+function describeNpy(filePath) {
+  const d = base('NumPy .npy', filePath);
+  useNpy(d, numpy.describeNpy(filePath), '.npy header');
+  return d;
+}
+
+/** One array of an .npz; its scalar members named like a sample rate / centre frequency (np.savez(f, iq=x, fs=2e6)) fill those in. */
+function describeNpz(filePath, member) {
+  const c = numpy.npzContents(filePath), file = path.basename(filePath);
+  let a;
+  if (member) {
+    a = c.all.find((x) => x.name === member);
+    if (!a) throw new Error(`${file} has no array named ${JSON.stringify(member)} (it holds ${c.all.map((x) => x.name).join(', ') || 'none'})`);
+    if (a.error) throw new Error(a.error);
+  } else {
+    a = c.arrays[0];
+    if (!a) {
+      const why = c.all.filter((x) => x.error && x.value === undefined).map((x) => x.error); // scalars are metadata, not candidates
+      throw new Error(`${file} holds no IQ array (expected a complex array, or real (N, 2))${why.length ? `: ${why.join('; ')}` : ''}`);
+    }
+  }
+  const d = base('NumPy .npz', filePath);
+  d.member = a.name;
+  d.key = `${filePath}#${a.name}`;
+  // with several arrays each keeps its own sidecar
+  if (c.arrays.length > 1) d.sidecarPath = `${filePath}.${a.name}.meta.json`;
+  useNpy(d, a, `.npz array ${a.name}`);
+  if (c.arrays.length > 1) d.notes.push(`${c.arrays.length} arrays in ${file}: showing ${a.name} (reopen the file to pick another)`);
+  // after the sidecar (an edit in Metadata… wins), before the file name
+  d.afterSidecar = [];
+  if (c.rate && c.rate.value > 0) d.afterSidecar.push(['sampleRate', c.rate.value, `.npz scalar ${c.rate.name}`]);
+  if (c.freq && c.freq.value >= 0) d.afterSidecar.push(['centerFreq', c.freq.value, `.npz scalar ${c.freq.name}`]);
   return d;
 }
 

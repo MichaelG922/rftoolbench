@@ -248,7 +248,7 @@ class ViewerSession {
 
 function info(d, fileName) {
   return {
-    fileName: fileName || path.basename(d.dataPath), format: d.format, datatype: d.datatype ? d.datatype.code : null,
+    fileName: (fileName || path.basename(d.dataPath)) + (d.member ? `:${d.member}` : ''), format: d.format, datatype: d.datatype ? d.datatype.code : null,
     sampleRate: d.sampleRate, centerFreq: d.centerFreq, sampleCount: d.sampleCount, datetime: d.datetime,
     duration: d.sampleRate ? d.sampleCount / d.sampleRate : 0, sources: d.sources, notes: d.notes, missing: d.missing,
     annotations: d.annotations, title: d.title || null,

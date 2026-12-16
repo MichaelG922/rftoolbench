@@ -77,6 +77,12 @@
           },
           {
             "filenamePattern": "*.sdriq"
+          },
+          {
+            "filenamePattern": "*.npy"
+          },
+          {
+            "filenamePattern": "*.npz"
           }
         ],
         "priority": "default"

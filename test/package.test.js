@@ -31,7 +31,7 @@ test('custom editors: both view types are registered and every readable extensio
   const ext = read('src/extension.js');
   for (const t of types) assert.ok(ext.includes(`'${t}'`), `${t} not registered`);
   const patterns = pkg.contributes.customEditors.flatMap((e) => e.selector.map((s) => s.filenamePattern));
-  for (const e of [...Object.keys(RAW_EXTENSIONS), '.sigmf-meta', '.sigmf-data', '.sdriq', '.wav']) {
+  for (const e of [...Object.keys(RAW_EXTENSIONS), '.sigmf-meta', '.sigmf-data', '.sdriq', '.wav', '.npy', '.npz']) {
     assert.ok(patterns.includes(`*${e}`), `no editor opens ${e}`);
   }
   assert.strictEqual(pkg.contributes.customEditors.find((e) => e.viewType === 'rftoolbench.iqViewerOptional').priority, 'option',

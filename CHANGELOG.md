@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Added
+- **NumPy `.npy` / `.npz` files** open in the viewer, read in place:
+  - complex arrays, or real `(N, 2)` I/Q pairs;
+  - for an `.npz`, a choice of array, with the sample rate and centre frequency taken from scalars saved beside it
+    (`np.savez(f, iq=x, fs=…, fc=…)`). (#2)
 - **Reopen where you left off:** each recording's zoom, playhead and colour range are kept in the workspace and restored when
   it is opened again (`rftoolbench.rememberView`, on by default; skipped if the sample rate or length has changed).
 - **Time / IQ signal identification:** amplitude, instantaneous frequency and unwrapped phase plots with zoom; a symbol rate
