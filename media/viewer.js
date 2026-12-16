@@ -466,10 +466,22 @@
     // at any bin width, and its FFT may not reach this one (a narrow extraction has too few bins); the label says when noise
     // levels then differ.
     const traceAt = (tr) => {
-      const adjust = tr === reference ? 10 * Math.log10(p.binHz / tr.binHz) : 0;
+      if (tr === reference) {
+        const adjust = 10 * Math.log10(p.binHz / tr.binHz);
+        return (i) => {
+          const j = Math.floor((absFreq(colF(i)) - tr.freqLo) / tr.colHz);
+          return j >= 0 && j < tr.data.length ? tr.data[j] + adjust : NaN;
+        };
+      }
+      // a compared recording: the peak of its columns under this one, as the waterfall pools (narrower columns sampled one per
+      // column would skip a tone's peak)
       return (i) => {
-        const j = Math.floor((absFreq(colF(i)) - tr.freqLo) / tr.colHz);
-        return j >= 0 && j < tr.data.length ? tr.data[j] + adjust : NaN;
+        const lo = absFreq(colF(i) - p.colHz / 2) - tr.freqLo, hi = absFreq(colF(i) + p.colHz / 2) - tr.freqLo;
+        const j0 = Math.max(0, Math.floor(lo / tr.colHz)), j1 = Math.min(tr.data.length - 1, Math.ceil(hi / tr.colHz) - 1);
+        if (j1 < j0) return NaN;
+        let m = -Infinity;
+        for (let j = j0; j <= j1; j++) if (tr.data[j] > m) m = tr.data[j];
+        return m;
       };
     };
     const refAt = reference && traceAt(reference);

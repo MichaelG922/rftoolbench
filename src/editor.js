@@ -31,6 +31,9 @@ const candidatesKey = (dataPath) => `rftoolbench.candidates:${dataPath}`;
 const viewKey = (dataPath) => `rftoolbench.view:${dataPath}`;
 const rememberView = () => vscode.workspace.getConfiguration('rftoolbench').get('rememberView', true);
 const { samePath } = runner;
+/** A recording's identity for Compare With: its file and, in an .npz, its array. */
+const keyOf = (desc) => runner.norm(desc.key || desc.dataPath);
+const nameOf = (desc) => `${path.basename(desc.dataPath)}${desc.member ? ` [${desc.member}]` : ''}`;
 /** Sizes and change times of a description's files: a compared recording not open in a viewer is read again when they change. */
 function stampOf(desc) {
   return [desc.dataPath, desc.metaPath, desc.sidecarPath].filter(Boolean).map((p) => { try { const st = fs.statSync(p); return `${st.size}:${st.mtimeMs}`; } catch { return '-'; } }).join('|');
@@ -91,51 +94,76 @@ class IqEditorProvider {
     }
     let other;
     try {
-      other = formats.describe(uri.fsPath);
+      // a recording open in a viewer: as it is shown there (its .npz array, metadata entered for this session)
+      other = this.openDesc(uri.fsPath) || formats.describe(uri.fsPath);
       if (other.missing.length) throw new Error(`${path.basename(uri.fsPath)}: ${other.missing.join(' and ')} unknown: open it and set them with Metadata… first`);
     } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: ${e.message}`); return; }
-    if (samePath(other.dataPath, doc.desc.dataPath)) { vscode.window.showErrorMessage('RF Toolbench: that is the recording already shown.'); return; }
+    if (keyOf(other) === keyOf(doc.desc)) { vscode.window.showErrorMessage('RF Toolbench: that is the recording already shown.'); return; }
     const how = await vscode.window.showQuickPick([
       { label: 'Spectrum trace', description: 'its spectrum over this one, at the same time and absolute frequency', mode: 'trace' },
       { label: 'Open beside, linked playhead', description: 'and the trace in both', mode: 'linked' },
       { label: 'Open beside, linked playhead and zoom', description: 'moving or zooming one moves the other', mode: 'zoom' },
-    ], { title: `Compare with ${path.basename(other.dataPath)}` });
+    ], { title: `Compare with ${nameOf(other)}` });
     if (!how) return;
-    this.otherDescs.set(runner.norm(other.dataPath), { desc: other, stamp: stampOf(other) });
+    this.otherDescs.set(keyOf(other), { desc: other, stamp: stampOf(other) });
     const linked = how.mode !== 'trace', linkZoom = how.mode === 'zoom';
-    this.setCompare(doc.desc.dataPath, { other: other.dataPath, name: path.basename(other.dataPath), offset: null, linked, linkZoom });
+    const entry = (d) => ({ other: keyOf(d), path: d.dataPath, member: d.member || null, name: nameOf(d), offset: null, linked, linkZoom });
+    this.setCompare(doc.desc, entry(other));
     if (linked) {
-      this.setCompare(other.dataPath, { other: doc.desc.dataPath, name: path.basename(doc.desc.dataPath), offset: null, linked, linkZoom });
-      await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(other.metaPath || other.dataPath), 'rftoolbench.iqViewerOptional', vscode.ViewColumn.Beside);
+      this.setCompare(other, entry(doc.desc));
+      if (!this.openDesc(other.dataPath, other.member)) {
+        await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(other.metaPath || other.dataPath), 'rftoolbench.iqViewerOptional', vscode.ViewColumn.Beside);
+      }
     }
   }
 
-  /** Records (entry null: removes) what recording `dataPath` is compared with and tells its open viewers. */
-  setCompare(dataPath, entry) {
-    if (entry) this.compares.set(runner.norm(dataPath), entry); else this.compares.delete(runner.norm(dataPath));
-    for (const d of this.documents) if (d.desc && samePath(d.desc.dataPath, dataPath)) for (const s of d.sessions) this.applyCompare(d, s);
+  /** The description of `dataPath` (array `member`, else any) as an open viewer shows it, or null. */
+  openDesc(dataPath, member) {
+    for (const d of this.documents) {
+      if (d.desc && !d.desc.missing.length && (samePath(d.desc.dataPath, dataPath) || (d.desc.metaPath && samePath(d.desc.metaPath, dataPath)))
+        && (member === undefined || (d.desc.member || null) === (member || null))) return d.desc;
+    }
+    return null;
+  }
+
+  /** Records (entry null: removes) what recording `desc` is compared with and tells its open viewers. Whatever it was linked
+   *  with before, and that still points back at it, is let go. */
+  setCompare(desc, entry) {
+    const key = keyOf(desc), old = this.compares.get(key);
+    if (old && old.linked && (!entry || old.other !== entry.other)) {
+      const back = this.compares.get(old.other);
+      if (back && back.other === key) { this.compares.delete(old.other); this.refreshCompare(old.other); }
+    }
+    if (entry) this.compares.set(key, entry); else this.compares.delete(key);
+    this.refreshCompare(key);
+  }
+  refreshCompare(key) {
+    for (const d of this.documents) if (d.desc && keyOf(d.desc) === key) for (const s of d.sessions) this.applyCompare(d, s);
   }
   applyCompare(document, session) {
-    const e = document.desc && this.compares.get(runner.norm(document.desc.dataPath));
-    session.setCompare(e ? { ...e, desc: () => this.describeOther(e.other) } : null);
+    const e = document.desc && this.compares.get(keyOf(document.desc));
+    session.setCompare(e ? { ...e, desc: () => this.describeOther(e) } : null);
   }
-  /** A compared recording's description: its viewer's (kept up to date) if open, else read again when the files changed. */
-  describeOther(dataPath) {
-    for (const d of this.documents) if (d.desc && samePath(d.desc.dataPath, dataPath) && !d.desc.missing.length) return d.desc;
-    const c = this.otherDescs.get(runner.norm(dataPath));
+  /** A compared recording's description: its viewer's (kept up to date) if open, else read again when its files changed (and
+   *  the workers' handles on the old file closed). */
+  describeOther(e) {
+    for (const d of this.documents) if (d.desc && keyOf(d.desc) === e.other && !d.desc.missing.length) return d.desc;
+    const c = this.otherDescs.get(e.other);
     if (c && stampOf(c.desc) === c.stamp) return c.desc;
-    const desc = formats.describe(c ? c.desc.metaPath || c.desc.dataPath : dataPath);
-    this.otherDescs.set(runner.norm(dataPath), { desc, stamp: stampOf(desc) });
+    if (c) this.pool.closeFiles(c.desc.dataPath);
+    const desc = formats.describe(c ? c.desc.metaPath || c.desc.dataPath : e.path, { member: e.member || undefined });
+    this.otherDescs.set(e.other, { desc, stamp: stampOf(desc) });
     return desc;
   }
   /** The webview's Compare messages: clear, set the offset, and the linked playhead / zoom. */
   async compareMessage(document, msg) {
-    const here = document.desc.dataPath, e = this.compares.get(runner.norm(here));
+    const here = keyOf(document.desc), e = this.compares.get(here);
     if (!e) return;
-    const back = this.compares.get(runner.norm(e.other)), pair = back && back.linked && samePath(back.other, here);
+    const linkedBack = () => { const b = this.compares.get(e.other); return b && b.linked && b.other === here ? b : null; };
     if (msg.type === 'compareClear') {
-      this.setCompare(here, null);
-      if (pair) this.setCompare(e.other, null);
+      const back = linkedBack();
+      this.setCompare(document.desc, null);
+      if (back) { this.compares.delete(e.other); this.refreshCompare(e.other); }
     } else if (msg.type === 'compareOffset') {
       const v = await vscode.window.showInputBox({
         title: `Where ${e.name} starts on this recording's time axis`,
@@ -143,16 +171,18 @@ class IqEditorProvider {
         value: e.offset === null ? '' : String(e.offset),
         validateInput: (t) => (t.trim() === '' || Number.isFinite(Number(t)) ? null : 'a number of seconds'),
       });
-      if (v === undefined) return;
-      const offset = v.trim() === '' ? null : Number(v);
-      this.setCompare(here, { ...e, offset });
-      if (pair) this.setCompare(e.other, { ...back, offset: offset === null ? null : -offset });
+      // stopped or changed while the box was open: leave it as it now is
+      if (v === undefined || this.compares.get(here) !== e) return;
+      const offset = v.trim() === '' ? null : Number(v), back = linkedBack();
+      this.compares.set(here, { ...e, offset });
+      this.refreshCompare(here);
+      if (back) { this.compares.set(e.other, { ...back, offset: offset === null ? null : -offset }); this.refreshCompare(e.other); }
     } else if (msg.type === 'linkCursor' || msg.type === 'linkView') {
-      if (!pair || (msg.type === 'linkView' && !e.linkZoom)) return;
+      if (!linkedBack() || (msg.type === 'linkView' && !e.linkZoom)) return;
       let off;
-      try { off = compare.align(document.desc, this.describeOther(e.other), { offset: e.offset }).offset; } catch { return; }
+      try { off = compare.align(document.desc, this.describeOther(e), { offset: e.offset, describe: (p, member) => formats.describe(p, { member }) }).offset; } catch { return; }
       for (const d of this.documents) {
-        if (!d.desc || !samePath(d.desc.dataPath, e.other)) continue;
+        if (!d.desc || keyOf(d.desc) !== e.other) continue;
         for (const s of d.sessions) {
           s.post(msg.type === 'linkCursor' ? { type: 'linkTime', t: msg.t - off } : { type: 'linkView', t0: msg.t0 - off, t1: msg.t1 - off, f0: msg.f0, f1: msg.f1 });
         }

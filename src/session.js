@@ -6,6 +6,8 @@
 const path = require('path');
 const formats = require('./iq/formats');
 const compare = require('./compare');
+/** formats.describe for compare.align's chains of extractions. */
+const describeFile = (p, member) => formats.describe(p, { member });
 const { planView } = require('./dsp/spectrogram');
 const { WINDOWS } = require('./dsp/fft');
 const { findEvents, validateMask } = require('./dsp/mask');
@@ -228,7 +230,7 @@ class ViewerSession {
     if (desc.missing.length) return;
     const r = await this.pool.spectrum(formats.workerView(desc), msg, this.options.maxFft());
     this.post({ type: 'spectrum', reqId: msg.reqId, t: msg.t, plan: r.plan, mean: r.mean, peak: r.peak });
-    if (this.compare) await this.compareSpectrum(desc, msg, r.plan);
+    if (this.compare) this.queueCompare(desc, msg, r.plan);
   }
 
   // ---------- comparing with another recording ----------
@@ -241,13 +243,34 @@ class ViewerSession {
   compareInfo() {
     const c = this.compare;
     if (!c) return null;
-    const b = c.desc(), al = compare.align(this.getDesc(), b, { offset: c.offset });
+    const b = c.desc(), al = compare.align(this.getDesc(), b, { offset: c.offset, describe: describeFile });
     return { name: c.name, by: al.by, offset: al.offset, time: al.time, freq: al.freq, notes: al.notes, centerFreq: b.centerFreq || 0, sampleRate: b.sampleRate, linked: !!c.linked, linkZoom: !!c.linkZoom };
   }
+  /** The comparison to the webview. A compared recording that cannot be read (deleted, half written) stays compared, with a
+   *  note: it comes back when it can be read again. */
   postCompare() {
     let info = null;
-    try { info = this.compareInfo(); } catch (e) { this.compare = null; this.post({ type: 'error', message: `Compare: ${e.message}` }); }
+    const c = this.compare;
+    try { info = this.compareInfo(); } catch (e) {
+      info = { name: c.name, by: 'start', offset: c.offset || 0, time: null, freq: null, notes: [`cannot read it: ${e.message}`], linked: !!c.linked, linkZoom: !!c.linkZoom };
+    }
     this.post({ type: 'compare', info });
+  }
+  /** One compared spectrum at a time, for the latest request: the webview asks for the next spectrum as soon as this
+   *  recording's arrives, and the other's may take longer (a larger FFT), so requests made meanwhile are dropped but the last. */
+  queueCompare(a, msg, plan) {
+    this.comparePending = { a, msg, plan };
+    if (this.compareRunning) return;
+    this.compareRunning = true;
+    (async () => {
+      try {
+        while (this.comparePending && this.compare) {
+          const { a: d, msg: m, plan: p } = this.comparePending;
+          this.comparePending = null;
+          try { await this.compareSpectrum(d, m, p); } catch (e) { this.post({ type: 'compareSpectrum', reqId: m.reqId, plan: null, why: e.message }); }
+        }
+      } finally { this.compareRunning = false; this.comparePending = null; }
+    })();
   }
   /** The compared recording's spectrum for spectrum request `msg` (this recording's plan `plan`): at the matching time, over the
    *  same absolute frequencies, at about the same bin width. Posts {type: 'compareSpectrum', reqId, plan, mean, centerFreq} or
@@ -256,14 +279,14 @@ class ViewerSession {
     const c = this.compare;
     let b;
     try { b = c.desc(); } catch (e) { this.post({ type: 'compareSpectrum', reqId: msg.reqId, plan: null, why: e.message }); return; }
-    const al = compare.align(a, b, { offset: c.offset });
+    const al = compare.align(a, b, { offset: c.offset, describe: describeFile });
     const tb = compare.toOther(al, b, msg.t);
-    const req = compare.otherSpectrumRequest(a, b, msg, plan.binHz);
+    const req = compare.otherSpectrumRequest(a, b, msg, plan.binHz, this.options.maxFft());
     if (tb === null || !req) {
       this.post({ type: 'compareSpectrum', reqId: msg.reqId, plan: null, why: tb === null ? 'not recording at this time' : 'covers none of this view' });
       return;
     }
-    const r = await this.pool.spectrum(formats.workerView(b), { ...msg, ...req, t: tb }, Math.max(this.options.maxFft(), req.fftSize));
+    const r = await this.pool.spectrum(formats.workerView(b), { ...msg, ...req, t: tb }, this.options.maxFft());
     if (this.compare !== c) return; // cleared or replaced meanwhile
     this.post({ type: 'compareSpectrum', reqId: msg.reqId, plan: r.plan, mean: r.mean, centerFreq: b.centerFreq || 0 });
   }

@@ -344,8 +344,14 @@ reference.
   - Click the **vs** chip to set the offset by hand.
   - Before the other recording starts, or after it ends, the label says it is not recording at that time.
 - **Levels:**
-  - The trace is in dBFS per bin, at about this spectrum's bin width, so tones compare.
+  - The trace is in dBFS per bin, at about this spectrum's bin width (capped by the FFT size setting and the other recording's
+    length). Where its bins are narrower, each column shows the peak of those under it, as the waterfall does, so tones
+    compare.
   - When the other recording is too narrow for bins that wide, the label says how much its noise level differs.
+- **Which recording:** a recording open in a viewer is compared as it is shown there: its `.npz` array, and metadata
+  entered for the session. Otherwise, an `.npz` file's first I/Q array is used.
+- **Extractions of extractions:** these are followed back to the source when each one is still beside the one made from it.
+  An extraction records its source's name, rate and length, so a different file of the same name does not count.
   - **Live − ref** plots the difference.
 - **Linked viewers:**
   - **Open beside, linked playhead** opens the other recording beside this one. Moving either playhead (clicking, scrubbing,

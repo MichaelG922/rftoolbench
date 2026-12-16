@@ -152,7 +152,10 @@ async function runExtraction({ desc, candidate, options = {}, outputBase, onProg
       'core:datatype': 'cf32_le', 'core:sample_rate': p.outRate, 'core:version': '1.0.0', 'core:num_channels': 1,
       'core:description': description, 'core:recorder': 'RF Toolbench',
       // where in its source this starts: Compare With lines the two up by it
-      'rftoolbench:source': { file: path.basename(desc.dataPath), offset_s: p.start / desc.sampleRate },
+      'rftoolbench:source': {
+        file: path.basename(desc.dataPath), ...(desc.member ? { member: desc.member } : {}), offset_s: p.start / desc.sampleRate,
+        sample_rate_hz: desc.sampleRate, sample_count: desc.sampleCount,
+      },
     },
     captures: [capture],
     annotations: [],

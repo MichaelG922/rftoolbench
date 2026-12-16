@@ -50,7 +50,7 @@ const peakOf = (m, fc) => { let k = 0; for (let i = 1; i < m.mean.length; i++) i
 test('a decimated, shifted extraction lines up: the tone at the same absolute frequency, the burst at the same time', async (t) => {
   const dir = tmpdir(), a = source(dir), b = await extracted(dir, a);
   assert.ok(b.sampleRate < FS / 10 && b.centerFreq === 100.2e6, `extraction: ${b.sampleRate} sps at ${b.centerFreq}`);
-  assert.deepStrictEqual(b.origin, { file: 'wide.cf32', offset_s: 0.05 });
+  assert.deepStrictEqual(b.origin, { file: 'wide.cf32', offset_s: 0.05, sample_rate_hz: FS, sample_count: N });
   const al = compare.align(a, b);
   assert.strictEqual(al.by, 'extraction');
   assert.ok(Math.abs(al.offset - 0.05) < 1e-12);
@@ -63,7 +63,9 @@ test('a decimated, shifted extraction lines up: the tone at the same absolute fr
   const { s, of } = session(t, a, b);
   const at = async (tA, reqId) => {
     await s.handle({ type: 'spectrum', reqId, t: tA, integ: 0.004, f0: -1e6, f1: 1e6, cols: 1024, fftSize: 'auto', window: 'hann', maxFrames: 8 });
-    return { mine: of('spectrum').find((m) => m.reqId === reqId), theirs: of('compareSpectrum').find((m) => m.reqId === reqId) };
+    let theirs;
+    for (let i = 0; i < 200 && !(theirs = of('compareSpectrum').find((m) => m.reqId === reqId)); i++) await new Promise((r) => setTimeout(r, 10));
+    return { mine: of('spectrum').find((m) => m.reqId === reqId), theirs };
   };
   // while the burst is on: both put it at 100.205 MHz, within a bin of each other
   const on = await at(0.125, 1);
@@ -82,6 +84,7 @@ test('a decimated, shifted extraction lines up: the tone at the same absolute fr
   assert.match(before.theirs.why, /not recording at this time/);
   // a view off its band: says so
   await s.handle({ type: 'spectrum', reqId: 4, t: 0.125, integ: 0.004, f0: -600e3, f1: -100e3, cols: 512, fftSize: 'auto', window: 'hann', maxFrames: 8 });
+  await new Promise((r) => setTimeout(r, 50));
   assert.match(of('compareSpectrum').find((m) => m.reqId === 4).why, /covers none of this view/);
   // the info the webview gets
   s.postCompare();
@@ -200,4 +203,118 @@ test('the command: compare, open beside linked, playhead and zoom follow, offset
   assert.strictEqual(A.last('compare').info.linked, false);
   await A.panel.receive({ type: 'linkCursor', t: 0.1 });
   assert.strictEqual(B.panel.posted.filter((m) => m.type === 'linkTime').length, 2, 'not linked: nothing relayed');
+});
+
+// ---- regressions found in review ----
+
+test('the other recording\'s FFT is capped by the setting and by its length', () => {
+  const a = { sampleRate: 20e3, sampleCount: 1e5, centerFreq: 100e6 }, b = { sampleRate: 2e6, sampleCount: 4e6, centerFreq: 100e6 };
+  // a zoomed to +-100 Hz: a bin of about 0.2 Hz would want 2^23 points of b
+  assert.strictEqual(compare.otherSpectrumRequest(a, b, { f0: -100, f1: 100 }, 0.2, 262144).fftSize, 262144);
+  assert.strictEqual(compare.otherSpectrumRequest(a, { ...b, sampleCount: 5000 }, { f0: -100, f1: 100 }, 0.2, 262144).fftSize, 4096);
+});
+
+test('one compared spectrum at a time: requests made meanwhile are dropped but the latest', async (t) => {
+  const dir = tmpdir(), a = source(dir), b = await extracted(dir, a);
+  const { s } = session(t, a, b);
+  const seen = [];
+  let release;
+  s.compareSpectrum = async (d, m) => { seen.push(m.reqId); await new Promise((r) => { release = r; }); };
+  for (let k = 1; k <= 5; k++) s.queueCompare(a, { reqId: k }, {});
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(seen, [1]);
+  release(); await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(seen, [1, 5]);
+  release(); await new Promise((r) => setImmediate(r));
+  assert.ok(!s.compareRunning);
+});
+
+test('a compared recording that cannot be read stays compared, with a note', async (t) => {
+  const dir = tmpdir(), a = source(dir), b = await extracted(dir, a);
+  let gone = false;
+  const { s, of } = session(t, a, b);
+  s.setCompare({ desc: () => { if (gone) throw new Error('narrow.sigmf-data not found'); return b; }, offset: null, name: 'narrow' });
+  gone = true;
+  s.postCompare();
+  const info = of('compare').pop().info;
+  assert.ok(s.compare && info && info.name === 'narrow');
+  assert.match(info.notes[0], /cannot read it: narrow\.sigmf-data not found/);
+  gone = false;
+  s.postCompare();
+  assert.strictEqual(of('compare').pop().info.by, 'extraction');
+});
+
+test('extraction origins: a same-named file of another rate is not the source; chains of extractions are followed', async () => {
+  const dir = tmpdir(), a = source(dir), b = await extracted(dir, a);
+  const other = { ...a, sampleRate: 1e6, datetime: null }; // wide.cf32 elsewhere, another recording
+  assert.strictEqual(compare.align(other, b).by, 'start');
+  // an extraction of the extraction: 0.02 s into it, so 0.07 s into the source
+  const base2 = path.join(dir, 'hop2');
+  await runExtraction({ desc: b, candidate: { frequency_hz: 100.2e6, bandwidth_hz: 10e3, start_time_s: 0.02, end_time_s: 0.1 }, options: { bandwidth_margin: 2, output_rate: null, guard_s: 0 }, outputBase: base2 });
+  const c = describe(`${base2}.sigmf-meta`);
+  const al = compare.align(a, c, { describe: (p, member) => describe(p, { member }) });
+  assert.strictEqual(al.by, 'extraction');
+  assert.ok(Math.abs(al.offset - 0.07) < 1e-9, `offset ${al.offset}`);
+  assert.strictEqual(compare.align(a, c).by, 'start', 'without a way to read the middle one: not followed');
+  const back = compare.align(c, a, { describe: (p, member) => describe(p, { member }) });
+  assert.ok(Math.abs(back.offset + 0.07) < 1e-9);
+});
+
+test('editor: clearing while the offset box is open stays cleared; comparing with a third lets the old link go; a rewritten file is read again', async (t) => {
+  const stubs = require('./vscode-stub');
+  const stub = stubs.create(), uninstall = stubs.install(stub);
+  for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k];
+  const { IqEditorProvider } = require('../src/editor');
+  const { Pool: P } = require('../src/dsp/pool');
+  const { describe: d2 } = require('../src/iq/formats');
+  const pool = new P(1);
+  const provider = new IqEditorProvider({ workspaceState: stubs.memento(), globalState: stubs.memento(), extensionUri: stub.vscode.Uri.file('/ext') }, pool);
+  t.after(() => { pool.dispose(); uninstall(); });
+  const dir = tmpdir(), a = source(dir), b = await extracted(dir, a);
+  const open = (desc) => {
+    const document = { uri: stub.vscode.Uri.file(desc.metaPath || desc.dataPath), desc: d2(desc.metaPath || desc.dataPath), sessions: new Set() };
+    const panel = stub.vscode.window.createWebviewPanel('rftoolbench.iqViewer', 'x');
+    panel.active = true; panel.onDidChangeViewState = () => ({ dispose() {} });
+    provider.showViewer(document, panel);
+    return { document, panel, last: (type) => panel.posted.filter((m) => m.type === type).pop() };
+  };
+  const A = open(a);
+  stub.answers.quickPick.push((items) => items.find((i) => i.mode === 'linked'));
+  await provider.compareWith(stub.vscode.Uri.file(b.metaPath), A.document);
+  const B = open(b);
+  // the offset box open; ✕ meanwhile; then a number typed: stays cleared
+  let answer;
+  stub.vscode.window.showInputBox = () => new Promise((r) => { answer = r; });
+  const pending = A.panel.receive({ type: 'compareOffset' });
+  await B.panel.receive({ type: 'compareClear' });
+  answer('0.003');
+  await pending;
+  assert.strictEqual(A.last('compare').info, null);
+  assert.strictEqual(B.last('compare').info, null);
+  // linked again, then A compared with a third (trace only): B is let go
+  stub.answers.quickPick.push((items) => items.find((i) => i.mode === 'linked'));
+  await provider.compareWith(stub.vscode.Uri.file(b.metaPath), A.document);
+  assert.strictEqual(B.last('compare').info.linked, true);
+  const third = path.join(dir, 'third.cf32');
+  fs.copyFileSync(a.dataPath, third);
+  fs.writeFileSync(`${third}.meta.json`, JSON.stringify({ sample_rate_hz: FS, center_frequency_hz: 100e6 }));
+  stub.answers.quickPick.push((items) => items.find((i) => i.mode === 'trace'));
+  await provider.compareWith(stub.vscode.Uri.file(third), A.document);
+  assert.strictEqual(A.last('compare').info.name, 'third.cf32');
+  assert.strictEqual(B.last('compare').info, null, 'no longer linked to A');
+  // third.cf32 rewritten (same size, its steady tone moved): the trace follows the new file
+  const spectrumPeak = async (reqId) => {
+    await A.panel.receive({ type: 'spectrum', reqId, t: 0.05, integ: 0.004, f0: -1e6, f1: 1e6, cols: 1024, fftSize: 'auto', window: 'hann', maxFrames: 8 });
+    let m;
+    for (let i = 0; i < 100 && !(m = A.panel.posted.find((x) => x.type === 'compareSpectrum' && x.reqId === reqId)); i++) await new Promise((r) => setTimeout(r, 20));
+    return peakOf(m, m.centerFreq).f;
+  };
+  assert.ok(Math.abs((await spectrumPeak(1)) - (100e6 + STEADY)) < 5e3);
+  const n = fs.statSync(third).size / 8, iq = new Float32Array(2 * n);
+  for (let k = 0; k < n; k++) { iq[2 * k] = 0.3 * Math.cos(2 * Math.PI * 400e3 * k / FS); iq[2 * k + 1] = 0.3 * Math.sin(2 * Math.PI * 400e3 * k / FS); }
+  fs.writeFileSync(`${third}.tmp`, Buffer.from(iq.buffer));
+  fs.renameSync(`${third}.tmp`, third);
+  const later = Date.now() / 1000 + 5;
+  fs.utimesSync(third, later, later);
+  assert.ok(Math.abs((await spectrumPeak(2)) - (100e6 + 400e3)) < 5e3, 'the new file, not the old handle');
 });

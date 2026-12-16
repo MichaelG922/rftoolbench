@@ -71,7 +71,12 @@ function describeSigmf(filePath) {
   set(d, 'centerFreq', cap['core:frequency'], 'sigmf-meta');
   set(d, 'datetime', cap['core:datetime'], 'sigmf-meta');
   const src = g['rftoolbench:source']; // an extraction: the file it came from and where in it it starts
-  if (src && typeof src.file === 'string' && Number.isFinite(src.offset_s)) d.origin = { file: src.file, offset_s: src.offset_s };
+  if (src && typeof src.file === 'string' && Number.isFinite(src.offset_s)) {
+    d.origin = { file: src.file, offset_s: src.offset_s };
+    if (typeof src.member === 'string') d.origin.member = src.member;
+    if (Number.isFinite(src.sample_rate_hz)) d.origin.sample_rate_hz = src.sample_rate_hz;
+    if (Number.isInteger(src.sample_count)) d.origin.sample_count = src.sample_count;
+  }
   if ((g['core:num_channels'] || 1) > 1) d.notes.push(`${g['core:num_channels']} channels interleaved: showing them as one stream`);
   if ((meta.captures || []).length > 1) d.notes.push(`${meta.captures.length} capture segments: using the first segment's frequency`);
   d.annotations = (meta.annotations || []).map((a) => ({
