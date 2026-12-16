@@ -25,12 +25,18 @@ NumPy arrays are read in place, without conversion:
 - **Shapes and types:** a 1-D `complex64` / `complex128` array, or real `(N, 2)` pairs (I, Q) of `float32`, `float64`, `int8`,
   `uint8`, `int16` or `int32`. A 1-D real array is shown as a real signal.
 - **Not supported:** `(2, N)`, Fortran-order `(N, 2)` and `np.savez_compressed` archives. Each is refused with the fix to apply.
-- **Several arrays in an `.npz`:** the viewer asks which one to show, complex arrays first. Each array keeps its own markers,
-  view and sidecar (`<file>.npz.<array>.meta.json`).
-- **Recognised scalar names:**
-  - sample rate: `fs`, `sample_rate`, `samp_rate`, `sr`, `rate`;
-  - centre frequency: `fc`, `center_freq`, `centre_freq`, `freq`, `f0`.
+- **Several arrays in an `.npz`:** the viewer asks which one to show, the one viewed last first. Each array keeps its own
+  markers, view and sidecar (`<file>.npz.<array>.meta.json`, else the whole file's). To switch, close the tab and open the file
+  again.
+- **Recognised scalar names** (any case):
+  - sample rate: `fs`, `sample_rate`, `samp_rate`, `sample_rate_hz`, `samplerate`, `sr`;
+  - centre frequency: `fc`, `center_freq`, `centre_freq`, `center_frequency`, `centre_frequency`, `center_frequency_hz`.
+  - `rate`, `freq` and `f0` are not used, as they often mean a symbol rate or a tone. A scalar that can't be used (negative,
+    complex, text) is listed in a note.
   - A sidecar (from *Metadata…*) overrides them.
+- **Real 1-D arrays** (time axes, filter taps) are offered only when the `.npz` holds no complex or `(N, 2)` array.
+- **Candidates files** belong to the whole `.npz`, since they name the recording file. Extractions are named after the array
+  (`cap_iq_100.0000MHz_…`).
 
 The sidecar is a JSON file `<file>.meta.json` next to the recording (`sample_rate_hz`, `center_frequency_hz`, `datetime` (ISO 8601),
 plus `datatype` such as `ci16_le` for extension-less raw files). File-name patterns recognised: `…_855.7000MHz_10Msps.cs8`, rtl_433

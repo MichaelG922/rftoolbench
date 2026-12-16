@@ -10,8 +10,8 @@ const fs = require('fs');
 const path = require('path');
 
 const MAGIC = Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59]); // \x93NUMPY
-const RATE_NAMES = ['fs', 'sample_rate', 'samp_rate', 'sample_rate_hz', 'samplerate', 'sr', 'rate'];
-const FREQ_NAMES = ['fc', 'center_freq', 'centre_freq', 'center_frequency', 'centre_frequency', 'center_frequency_hz', 'freq', 'frequency', 'f0'];
+const RATE_NAMES = ['fs', 'sample_rate', 'samp_rate', 'sample_rate_hz', 'samplerate', 'sr']; // not 'rate': often a symbol rate
+const FREQ_NAMES = ['fc', 'center_freq', 'centre_freq', 'center_frequency', 'centre_frequency', 'center_frequency_hz']; // not freq / f0: often a tone
 
 function readAt(fd, position, length) {
   const b = Buffer.alloc(length);
@@ -29,8 +29,9 @@ function npyHeader(fd, offset, name) {
   if (long && pre.length < 12) throw new Error(`${name}: truncated .npy header`);
   const hlen = long ? pre.readUInt32LE(8) : pre.readUInt16LE(8), start = offset + (long ? 12 : 10);
   if (hlen > 1 << 20) throw new Error(`${name}: implausible .npy header length ${hlen}`);
-  const text = readAt(fd, start, hlen).toString(major === 3 ? 'utf8' : 'latin1');
-  if (text.length < hlen) throw new Error(`${name}: truncated .npy header`);
+  const raw = readAt(fd, start, hlen);
+  if (raw.length < hlen) throw new Error(`${name}: truncated .npy header`);
+  const text = raw.toString(major === 3 ? 'utf8' : 'latin1');
   return { ...parseHeader(text, name), dataOffset: start + hlen };
 }
 
@@ -44,7 +45,7 @@ function parseHeader(text, name) {
   const fortran = /['"]fortran_order['"]\s*:\s*(True|False)/.exec(text);
   const shape = /['"]shape['"]\s*:\s*\(([^)]*)\)/.exec(text);
   if (!fortran || !shape) throw new Error(`${name}: .npy header is missing fortran_order or shape`);
-  const dims = shape[1].split(',').map((s) => s.trim()).filter(Boolean).map(Number);
+  const dims = shape[1].split(',').map((s) => s.trim().replace(/L$/, '')).filter(Boolean).map(Number); // 8L: written by Python 2
   if (dims.some((n) => !Number.isInteger(n) || n < 0)) throw new Error(`${name}: bad .npy shape (${shape[1]})`);
   return { descr: descr[2], fortran: fortran[1] === 'True', shape: dims };
 }
@@ -56,16 +57,20 @@ function npyDatatype(descr, shape, fortran, name) {
   const m = /^([<>|=])([a-z])(\d+)$/.exec(descr);
   const kind = m && KINDS[m[2] + m[3]];
   if (!kind) throw new Error(`${name}: dtype ${descr} is not a sample type (complex64 / complex128, or float32 / float64 / int8 / uint8 / int16 / int32)`);
-  const dims = shape.filter((n) => n !== 1);
-  if (shape.reduce((a, b) => a * b, 1) < 2) throw new Error(`${name} holds a single value, not a signal`);
   const endian = kind[2] === 8 ? '' : m[1] === '>' ? '_be' : '_le';
+  const size = shape.reduce((a, b) => a * b, 1);
+  if (size === 0) throw new Error(`${name} is empty (shape (${shape.join(', ')}))`);
+  const dims = shape.filter((n) => n !== 1);
+  // real (…, 2): pairs when the other axes reduce to one (so (1, 2) is one I/Q pair, not two real samples)
+  const lead = shape.slice(0, -1).filter((n) => n !== 1);
+  if (kind[0] !== 'c' && shape.length >= 2 && shape[shape.length - 1] === 2 && lead.length <= 1) {
+    if (fortran && lead.length) throw new Error(`${name}: (N, 2) array in Fortran order (all I, then all Q): save it with np.ascontiguousarray`);
+    return { code: `c${kind[1]}${kind[2]}${endian}`, count: lead[0] ?? 1 };
+  }
+  if (size < 2) throw new Error(`${name} holds a single value, not a signal`);
   if (kind[0] === 'c') {
     if (dims.length > 1) throw new Error(`${name}: complex array of shape (${shape.join(', ')}): expected one dimension`);
     return { code: `cf${kind[2]}${endian}`, count: dims[0] ?? (shape.length ? 0 : 1) };
-  }
-  if (dims.length === 2 && dims[1] === 2) {
-    if (fortran) throw new Error(`${name}: (N, 2) array in Fortran order (all I, then all Q): save it with np.ascontiguousarray`);
-    return { code: `c${kind[1]}${kind[2]}${endian}`, count: dims[0] };
   }
   if (dims.length === 2 && dims[0] === 2) throw new Error(`${name}: shape (2, N) is I and Q as rows: save x.T (shape (N, 2)) or I + 1j*Q`);
   if (dims.length <= 1) return { code: `r${kind[1]}${kind[2]}${endian}`, count: dims[0] ?? 1, real: true };
@@ -84,11 +89,14 @@ function describeNpy(filePath) {
 
 // ---- zip (.npz) ----
 
+const hasZip64 = (tail, eocd) => eocd >= 20 && tail.readUInt32LE(eocd - 20) === 0x07064b50;
+
 /** The members of zip file `fd` (size `size`) from its central directory -> [{name, method, compressed, size, local}]. */
 function zipEntries(fd, size, name) {
   const tail = readAt(fd, Math.max(0, size - 65557), Math.min(size, 65557));
-  let eocd = -1;
-  for (let i = tail.length - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  let eocd = -1; // the end record whose comment runs exactly to the end of the file (a comment may contain the signature)
+  for (let i = tail.length - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50 && i + 22 + tail.readUInt16LE(i + 20) === tail.length) { eocd = i; break; }
+  if (eocd < 0) for (let i = tail.length - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   if (eocd < 0) throw new Error(`${name} is not a zip archive (an .npz is written by np.savez)`);
   let count = tail.readUInt16LE(eocd + 10), cdSize = tail.readUInt32LE(eocd + 12), cdOffset = tail.readUInt32LE(eocd + 16);
   if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) { // zip64: the locator sits just before the EOCD
@@ -98,6 +106,9 @@ function zipEntries(fd, size, name) {
     if (e64.readUInt32LE(0) !== 0x06064b50) throw new Error(`${name}: bad zip64 end record`);
     count = Number(e64.readBigUInt64LE(32)); cdSize = Number(e64.readBigUInt64LE(40)); cdOffset = Number(e64.readBigUInt64LE(48));
   }
+  // data before the archive (a stub, or bytes prepended): offsets are then relative to the archive's start
+  const eocdAt = size - tail.length + eocd, shift = cdOffset + cdSize < eocdAt && !hasZip64(tail, eocd) ? eocdAt - (cdOffset + cdSize) : 0;
+  cdOffset += shift;
   if (cdOffset + cdSize > size) throw new Error(`${name}: truncated zip archive`);
   const cd = readAt(fd, cdOffset, cdSize), out = [];
   for (let p = 0, k = 0; k < count && p + 46 <= cd.length; k++) {
@@ -116,7 +127,7 @@ function zipEntries(fd, size, name) {
       }
       x += 4 + len;
     }
-    out.push({ name: entryName, method, compressed, size: usize, local });
+    out.push({ name: entryName, method, compressed, size: usize, local: local + shift });
     p += 46 + nlen + xlen + clen;
   }
   return out;
@@ -161,13 +172,20 @@ function scalar(fd, h) {
  *  sample rate / centre frequency (rate, freq: {value, name}). */
 function npzContents(filePath) {
   const all = npzArrays(filePath);
-  const find = (names) => {
-    for (const n of names) { const a = all.find((x) => x.name.toLowerCase() === n && x.value !== undefined); if (a) return { value: a.value, name: a.name }; }
+  const ignored = [];
+  const find = (names, min) => {
+    for (const n of names) {
+      const a = all.find((x) => x.name.toLowerCase() === n);
+      if (!a) continue;
+      if (a.value !== undefined && a.value >= min && (min === 0 || a.value > 0)) return { value: a.value, name: a.name };
+      ignored.push(`${a.name}: ${a.value !== undefined ? a.value : a.descr || 'not a number'}`);
+    }
     return null;
   };
-  // complex and (N, 2) arrays before real ones (stable): the default is the first
-  const arrays = all.filter((a) => !a.error && a.count > 1).sort((a, b) => Number(!!a.real) - Number(!!b.real));
-  return { all, arrays, rate: find(RATE_NAMES), freq: find(FREQ_NAMES) };
+  // the arrays to choose from: complex and (N, 2) ones; real 1-D arrays (time axes, taps, ...) only when there is nothing else
+  const iq = all.filter((a) => !a.error && a.count > 1);
+  const arrays = iq.some((a) => !a.real) ? iq.filter((a) => !a.real) : iq;
+  return { all, arrays, rate: find(RATE_NAMES, Number.MIN_VALUE), freq: find(FREQ_NAMES, 0), ignored };
 }
 
 module.exports = { describeNpy, npzContents, npzArrays, parseHeader, npyDatatype };

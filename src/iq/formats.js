@@ -169,6 +169,8 @@ function useNpy(d, a, source) {
   d.sources.datatype = source;
   d.dataOffset = a.dataOffset;
   d.dataBytes = a.count * d.datatype.sampleBytes;
+  const have = Math.floor((fs.statSync(d.dataPath).size - a.dataOffset) / d.datatype.sampleBytes);
+  if (have < a.count) d.notes.push(`the file is shorter than its header says: ${have.toLocaleString()} of ${a.count.toLocaleString()} samples`);
   if (a.real) d.notes.push(`real-valued array (${a.descr}): shown as I with Q = 0, so the spectrum is mirrored about 0 Hz`);
 }
 
@@ -189,17 +191,26 @@ function describeNpz(filePath, member) {
   } else {
     a = c.arrays[0];
     if (!a) {
-      const why = c.all.filter((x) => x.error && x.value === undefined).map((x) => x.error); // scalars are metadata, not candidates
+      const errs = c.all.filter((x) => x.error && x.value === undefined); // scalars are metadata, not candidates
+      if (errs.length && errs.every((x) => /savez_compressed/.test(x.error))) {
+        throw new Error(`${file} was written by np.savez_compressed: its arrays are compressed and cannot be read in place; save with np.savez`);
+      }
+      const why = errs.filter((x) => !/single value/.test(x.error)).map((x) => x.error);
       throw new Error(`${file} holds no IQ array (expected a complex array, or real (N, 2))${why.length ? `: ${why.join('; ')}` : ''}`);
     }
   }
   const d = base('NumPy .npz', filePath);
   d.member = a.name;
   d.key = `${filePath}#${a.name}`;
-  // with several arrays each keeps its own sidecar
-  if (c.arrays.length > 1) d.sidecarPath = `${filePath}.${a.name}.meta.json`;
+  // with several arrays each keeps its own sidecar (the name made safe for a file name), falling back to the whole file's
+  if (c.arrays.length > 1) {
+    const own = `${filePath}.${a.name.replace(/[^\w.-]/g, '_')}.meta.json`;
+    d.sidecarPath = fs.existsSync(own) || !fs.existsSync(`${filePath}.meta.json`) ? own : `${filePath}.meta.json`;
+    d.sidecarWrite = own;
+  }
   useNpy(d, a, `.npz array ${a.name}`);
-  if (c.arrays.length > 1) d.notes.push(`${c.arrays.length} arrays in ${file}: showing ${a.name} (reopen the file to pick another)`);
+  if (c.arrays.length > 1) d.notes.push(`${c.arrays.length} arrays in ${file}: showing ${a.name} (close the tab and open the file again to pick another)`);
+  if (c.ignored.length) d.notes.push(`ignored scalar(s) ${c.ignored.join(', ')}: not a usable sample rate / centre frequency`);
   // after the sidecar (an edit in Metadata… wins), before the file name
   d.afterSidecar = [];
   if (c.rate && c.rate.value > 0) d.afterSidecar.push(['sampleRate', c.rate.value, `.npz scalar ${c.rate.name}`]);

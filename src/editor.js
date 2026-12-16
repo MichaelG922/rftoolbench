@@ -21,15 +21,22 @@ const viewKey = (dataPath) => `rftoolbench.view:${dataPath}`;
 const rememberView = () => vscode.workspace.getConfiguration('rftoolbench').get('rememberView', true);
 const JSON_FILTER = { 'Candidates (JSON)': ['json'], 'All files': ['*'] };
 
-/** For an .npz holding several IQ arrays, asks which to show (dismissing it shows the first). -> its name, or undefined. */
-async function pickNpzArray(file) {
+/** For an .npz holding several IQ arrays, asks which to show, the one viewed last first (dismissing it shows that one).
+ *  `memory`: workspaceState. -> its name, or undefined. */
+async function pickNpzArray(file, memory) {
   if (path.extname(file).toLowerCase() !== '.npz') return undefined;
   const { arrays } = numpy.npzContents(file);
   if (arrays.length < 2) return undefined;
-  const pick = await vscode.window.showQuickPick(arrays.map((a) => ({
-    label: a.name, description: `${a.descr} (${a.shape.join(', ')})`, detail: `${a.count.toLocaleString()} samples as ${a.code}`,
-  })), { title: `${path.basename(file)}: which array?`, placeHolder: 'The arrays that hold IQ samples' });
-  return pick ? pick.label : arrays[0].name;
+  const key = `rftoolbench.npzArray:${file}`, last = memory.get(key, null);
+  const items = arrays.map((a) => ({
+    label: a.name, description: `${a.descr} (${a.shape.join(', ')})${a.name === last ? ' · viewed last' : ''}`,
+    detail: `${a.count.toLocaleString()} samples as ${a.code}`,
+  }));
+  items.sort((a, b) => Number(b.label === last) - Number(a.label === last));
+  const pick = await vscode.window.showQuickPick(items, { title: `${path.basename(file)}: which array?`, placeHolder: 'The arrays that hold IQ samples' });
+  const name = pick ? pick.label : items[0].label;
+  await memory.update(key, name);
+  return name;
 }
 
 class IqDocument {
@@ -97,7 +104,7 @@ class IqEditorProvider {
   async openCustomDocument(uri) {
     let desc, member;
     try {
-      member = await pickNpzArray(uri.fsPath);
+      member = await pickNpzArray(uri.fsPath, this.context.workspaceState);
       desc = formats.describe(uri.fsPath, { member });
     } catch (e) { const doc = new IqDocument(uri, null, e.message); doc.member = member; return doc; }
     if (desc.missing.length) desc = (await promptMetadata(desc)) || desc;
@@ -120,7 +127,7 @@ class IqEditorProvider {
     const sub = webview.onDidReceiveMessage(async (m) => {
       if (m.type === 'retry') {
         let desc;
-        try { desc = formats.describe(file, { member: document.member }); } catch (e) {
+        try { desc = formats.describe(file, { member: document.member || (await pickNpzArray(file, this.context.workspaceState)) }); } catch (e) {
           document.error = e.message;
           this.showError(document, panel);
           sub.dispose();
@@ -381,10 +388,10 @@ async function promptMetadata(desc, all = false) {
     fields.center_frequency_hz !== undefined && `centre ${formatHz(fields.center_frequency_hz)}`,
   ].filter(Boolean).join(', ');
   const choice = await vscode.window.showInformationMessage(
-    `Save ${summary} to ${path.basename(desc.sidecarPath)} (a sidecar next to the recording) so it is remembered?`, 'Save', 'Just this session');
+    `Save ${summary} to ${path.basename(desc.sidecarWrite || desc.sidecarPath)} (a sidecar next to the recording) so it is remembered?`, 'Save', 'Just this session');
   if (!choice) return null;
   if (choice === 'Save') {
-    formats.writeSidecar(desc.sidecarPath, fields);
+    formats.writeSidecar(desc.sidecarWrite || desc.sidecarPath, fields);
     return formats.describe(desc.dataPath, { member: desc.member });
   }
   // session only: re-describe, then lay the answers over it

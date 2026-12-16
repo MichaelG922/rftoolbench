@@ -148,13 +148,13 @@ test('npyDatatype: byte order of single-byte types needs no suffix', () => {
 test('.npz: the first IQ array by default, a named one on request, scalars as sample rate and centre frequency', () => {
   const scalar = (v) => npy('<f8', [], Float64Array.of(v));
   const f = write('cap.npz', zip({
-    'meta.npy': npy('<i4', [3], Int32Array.of(1, 2, 3)), // real: offered, but after the complex ones
+    'meta.npy': npy('<i4', [3], Int32Array.of(1, 2, 3)), // real 1-D: not offered next to complex arrays
     'iq.npy': npy('<c8', [N], interleaved(Float32Array)),
     'ref.npy': npy('<c16', [N / 2], interleaved(Float64Array).subarray(0, N)),
     'fs.npy': scalar(2.4e6), 'fc.npy': npy('<i8', [], BigInt64Array.of(433920000n)),
   }));
   const c = npzContents(f);
-  assert.deepStrictEqual(c.arrays.map((a) => a.name), ['iq', 'ref', 'meta']);
+  assert.deepStrictEqual(c.arrays.map((a) => a.name), ['iq', 'ref']);
   const a = samples(f, { member: 'iq' });
   assert.strictEqual(a.d.format, 'NumPy .npz');
   assert.strictEqual(a.d.member, 'iq');
@@ -164,7 +164,7 @@ test('.npz: the first IQ array by default, a named one on request, scalars as sa
   assert.strictEqual(a.d.centerFreq, 433920000);
   assert.deepStrictEqual(a.d.missing, []);
   assert.ok(Math.abs(a.x[2 * 10] - iq(10)[0]) < 1e-6);
-  assert.ok(a.d.notes.some((n) => /3 arrays/.test(n)));
+  assert.ok(a.d.notes.some((n) => /2 arrays/.test(n)));
   assert.strictEqual(a.d.sidecarPath, `${f}.iq.meta.json`, 'several arrays: one sidecar each');
   const r = samples(f, { member: 'ref' });
   assert.strictEqual(r.d.datatype.code, 'cf64_le');
@@ -194,4 +194,60 @@ test('.npz: zip64 archives, compressed members refused with the fix, not-a-zip',
   assert.throws(() => describe(fz), /savez_compressed.*np\.savez/);
   assert.throws(() => describe(write('nz.npz', Buffer.from('PK nothing here'))), /not a zip archive/);
   assert.throws(() => describe(write('empty.npz', zip({ 'fs.npy': npy('<f8', [], Float64Array.of(1e6)) }))), /no IQ array/);
+});
+
+// ---- regressions found in review ----
+
+test('Python 2 shapes (8L,), empty arrays, a (1, 2) pair, and a non-ASCII v3 header', () => {
+  assert.deepStrictEqual(parseHeader("{'descr': '<c8', 'fortran_order': False, 'shape': (8L,), }", 'x').shape, [8]);
+  assert.throws(() => npyDatatype('<c8', [0], false, 'e'), /is empty/);
+  assert.throws(() => npyDatatype('<f4', [0, 2], false, 'e'), /is empty/);
+  assert.deepStrictEqual(npyDatatype('<f4', [1, 2], false, 'p'), { code: 'cf32_le', count: 1 });
+  assert.deepStrictEqual(npyDatatype('<f4', [1, 5, 1, 2], false, 'p'), { code: 'cf32_le', count: 5 });
+  assert.strictEqual(npyDatatype('<f4', [2], false, 'r').code, 'rf32_le', '(2,) is two real samples');
+  const dict = "{'descr': [('\u03a9', '<f4'), ('im', '<f4')], 'fortran_order': False, 'shape': (10,), }".replace('\\u03a9', 'Ω');
+  const body = Buffer.from(dict.padEnd(118, ' ') + '\n', 'utf8'), head = Buffer.alloc(12);
+  Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 3, 0]).copy(head); head.writeUInt32LE(body.length, 8);
+  assert.throws(() => describe(write('v3utf8.npy', Buffer.concat([head, body, Buffer.alloc(80)]))), /structured array/);
+});
+
+test('a shorter file than its header says gets a note', () => {
+  const full = npy('<c8', [N], interleaved(Float32Array));
+  const d = describe(write('cut.npy', full.subarray(0, full.length - 8 * 100)));
+  assert.ok(d.notes.some((n) => /shorter than its header says: 900 of 1,000/.test(n)), d.notes.join('|'));
+});
+
+test('.npz: data before the archive, a comment holding the end signature, one message for savez_compressed', () => {
+  const body = zip({ 'iq.npy': npy('<c8', [N], interleaved(Float32Array)) });
+  const pre = write('pre.npz', Buffer.concat([Buffer.alloc(100), body]));
+  assert.ok(Math.abs(samples(pre).x[2 * 7] - iq(7)[0]) < 1e-6, 'offsets shifted by the prefix');
+  const comment = Buffer.from('xx PK\x05\x06 and more text that is long enough to hold a fake record....');
+  const withComment = Buffer.concat([body.subarray(0, body.length - 2), Buffer.from([comment.length & 255, comment.length >> 8]), comment]);
+  assert.strictEqual(samples(write('comment.npz', withComment)).d.sampleCount, N);
+  const z = write('allcomp.npz', zip({ 'iq.npy': npy('<c8', [N], interleaved(Float32Array)), 'fs.npy': npy('<f8', [], Float64Array.of(1e6)) }, { deflate: ['iq.npy', 'fs.npy'] }));
+  assert.throws(() => describe(z), (e) => /written by np\.savez_compressed/.test(e.message) && !/fs is compressed/.test(e.message));
+});
+
+test('.npz: array names made safe for sidecar file names; the whole-file sidecar as a fallback; unusable scalars noted', () => {
+  const f = write('slash.npz', zip({ 'grp/iq.npy': npy('<c8', [N], interleaved(Float32Array)), 'b:2.npy': npy('<c8', [N], interleaved(Float32Array)), 'fs.npy': npy('<f8', [], Float64Array.of(-5)) }));
+  const a = describe(f, { member: 'grp/iq' }), b = describe(f, { member: 'b:2' });
+  assert.strictEqual(a.sidecarWrite, `${f}.grp_iq.meta.json`);
+  assert.strictEqual(b.sidecarWrite, `${f}.b_2.meta.json`);
+  assert.ok(a.notes.some((n) => /ignored scalar\(s\) fs: -5/.test(n)), a.notes.join('|'));
+  assert.strictEqual(a.sampleRate, null, 'a negative fs is not used');
+  fs.writeFileSync(`${f}.meta.json`, JSON.stringify({ sample_rate_hz: 1e6 }));
+  assert.strictEqual(describe(f, { member: 'b:2' }).sampleRate, 1e6, 'no sidecar of its own: the whole file\'s');
+  fs.writeFileSync(`${f}.b_2.meta.json`, JSON.stringify({ sample_rate_hz: 2e6 }));
+  assert.strictEqual(describe(f, { member: 'b:2' }).sampleRate, 2e6, 'its own sidecar wins');
+  assert.strictEqual(describe(f, { member: 'grp/iq' }).sampleRate, 1e6);
+});
+
+test('extraction file names and descriptions name the .npz array', () => {
+  const { defaultStem } = require('../src/extract');
+  const f = write('tones.npz', zip({ 'a.npy': npy('<c8', [N], interleaved(Float32Array)), 'b.npy': npy('<c8', [N], interleaved(Float32Array)) }));
+  const cand = { frequency_hz: 100.2e6, bandwidth_hz: 1e4, start_time_s: 0.1 };
+  const [sa, sb] = ['a', 'b'].map((m) => defaultStem(describe(f, { member: m }), cand));
+  assert.notStrictEqual(sa, sb);
+  assert.ok(sa.startsWith('tones_a_100.2000MHz'), sa);
+  assert.ok(defaultStem(describe(write('c.npy', npy('<c8', [N], interleaved(Float32Array)))), cand).startsWith('c_100.2000MHz'));
 });

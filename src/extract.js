@@ -21,7 +21,8 @@ const MIN_OUTPUTS_PER_WORKER = 1 << 14;
 
 /** A file name stem for an extraction: <recording stem>_<MHz>MHz_<bw>kHz_<t0>s. */
 function defaultStem(desc, candidate) {
-  const stem = path.basename(desc.dataPath).replace(/\.(sigmf-data|sigmf-meta|wav|sdriq|cu8|cs8|ci8|cs16|ci16|sc16|cf32|fc32|cfile|raw|iq|bin|dat)$/i, '');
+  const stem = path.basename(desc.dataPath).replace(/\.(sigmf-data|sigmf-meta|wav|sdriq|cu8|cs8|ci8|cs16|ci16|sc16|cf32|fc32|cfile|raw|iq|bin|dat|npy|npz)$/i, '')
+    + (desc.member ? `_${desc.member.replace(/[^\w.-]/g, '_')}` : ''); // arrays of one .npz must not overwrite each other
   const mhz = (candidate.frequency_hz / 1e6).toFixed(4);
   const khz = +(candidate.bandwidth_hz / 1e3).toFixed(1);
   return `${stem}_${mhz}MHz_${khz}kHz_${candidate.start_time_s.toFixed(3)}s`;
@@ -140,7 +141,7 @@ async function runExtraction({ desc, candidate, options = {}, outputBase, onProg
     throw e;
   }
   const numSamples = p.resample ? p.resample.nOut : p.nDec;
-  const description = `RF Toolbench extraction of ${path.basename(desc.dataPath)}: ${(candidate.frequency_hz / 1e6).toFixed(6)} MHz, `
+  const description = `RF Toolbench extraction of ${path.basename(desc.dataPath)}${desc.member ? ` (array ${desc.member})` : ''}: ${(candidate.frequency_hz / 1e6).toFixed(6)} MHz, `
     + `${(candidate.bandwidth_hz / 1e3).toFixed(3)} kHz wide, ${candidate.start_time_s.toFixed(6)}-${candidate.end_time_s.toFixed(6)} s `
     + `(guard ${p.guard} s); FIR decimation ${p.q}` + (p.resample ? `, resampled ${p.resample.up}/${p.resample.down} to ${p.outRate.toFixed(3)} sps` : '');
   const capture = { 'core:sample_start': 0, 'core:frequency': candidate.frequency_hz };
