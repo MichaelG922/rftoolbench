@@ -82,6 +82,19 @@ function resampleRatio(rate, outRate) {
 
 function gcd(a, b) { while (b) [a, b] = [b, a % b]; return a; }
 
+const oscTables = new Map();
+/** exp(i w k) for k < 1024, interleaved (cached: one per box offset). */
+function oscTable(w) {
+  let t = oscTables.get(w);
+  if (!t) {
+    t = new Float64Array(2048);
+    for (let k = 0; k < 1024; k++) { t[2 * k] = Math.cos(w * k); t[2 * k + 1] = Math.sin(w * k); }
+    oscTables.set(w, t);
+    if (oscTables.size > 32) oscTables.delete(oscTables.keys().next().value);
+  }
+  return t;
+}
+
 /** Mixes and decimates outputs [k0, k1) of the window [0, count).
  *  read(start, n) -> interleaved Float32Array of window samples [start, start + n) (zeros outside the window is up to this function).
  *  freqOffset: Hz to shift down; sampleRate: input rate. -> interleaved Float32Array of k1 - k0 outputs. */
@@ -91,24 +104,19 @@ function decimateBlock(read, count, k0, k1, q, filter, freqOffset, sampleRate) {
   const n = b - a;
   const raw = read(a, n);
   const re = new Float64Array(n), im = new Float64Array(n);
-  // mix: exp(-2 pi i f t), t from the window start; the oscillator is re-anchored at every multiple of 1024 window samples, so
-  // a sample's value does not depend on where its block (or its worker's share) began
-  const w = (-2 * Math.PI * freqOffset) / sampleRate;
-  const cw = Math.cos(w), sw = Math.sin(w);
-  const anchor = (idx) => { const ph = (w * idx) % (2 * Math.PI); c = Math.cos(ph); s = Math.sin(ph); };
-  let c = 0, s = 0;
-  const first = Math.floor(a / 1024) * 1024;
-  anchor(first);
-  for (let idx = first; idx < a; idx++) { const nc = c * cw - s * sw; s = c * sw + s * cw; c = nc; }
-  for (let j = 0; j < n; j++) {
-    const idx = a + j;
-    if ((idx & 1023) === 0) anchor(idx);
-    if (idx >= 0 && idx < count) {
+  // mix: exp(-2 pi i f t), t from the window start, as an exact anchor at every multiple of 1024 window samples times a table of
+  // exp(i w k), k < 1024, so a sample's value does not depend on where its block (or its worker's share) began. (A running
+  // recurrence is a serial chain per sample, and was the slowest part of a block.)
+  const w = (-2 * Math.PI * freqOffset) / sampleRate, t = oscTable(w);
+  const lo = Math.max(0, Math.min(n, -a)), hi = Math.max(lo, Math.min(n, count - a));
+  for (let j = lo; j < hi;) {
+    const idx = a + j, k0i = idx % 1024, ph = (w * (idx - k0i)) % (2 * Math.PI), ca = Math.cos(ph), sa = Math.sin(ph);
+    for (let k = k0i, end = Math.min(hi, j + 1024 - k0i); j < end; j++, k++) {
+      const tc = t[2 * k], ts = t[2 * k + 1], c = ca * tc - sa * ts, s = ca * ts + sa * tc;
       const xr = raw[2 * j], xi = raw[2 * j + 1];
       re[j] = xr * c - xi * s;
       im[j] = xr * s + xi * c;
     }
-    const nc = c * cw - s * sw; s = c * sw + s * cw; c = nc;
   }
   const out = new Float32Array(2 * (k1 - k0));
   // y[k] = sum_i h[i] x[kq + half - i] = sum_j h[taps-1-j] x[kq - half + j]; h is symmetric, so h[taps-1-j] = h[j]
@@ -141,6 +149,100 @@ function resampleBlock(read, nIn, m0, m1, up, down, filter) {
   return out;
 }
 
+// Multi-stage decimation. One FIR stage costs ~20 complex multiply-adds per input sample whatever q is (20q + 1 taps every q
+// inputs); at tens of Msps that is too slow for real time. A cascade only needs its early stages to keep out what would alias
+// onto the final band, so they can have a wide transition band and few taps (~6 multiply-adds per input for the first, the
+// rest run at a fraction of the rate); the last stage is the single-stage filter, so the final response is unchanged.
+
+const STAGE_MAX = 32; // largest factor of one stage
+const STAGE_ATTEN = 90; // dB, early stages' stopband
+const CASCADE_MIN = 16; // below this q, one stage is cheap enough
+
+/** The largest q' <= q, within 10 % of it, with every prime factor at most 13, so it splits into stages; q itself if none. */
+function smoothFactor(q) {
+  if (q < CASCADE_MIN) return q;
+  for (let c = q; c >= Math.ceil(q * 0.9); c--) {
+    let r = c;
+    for (const p of [2, 3, 5, 7, 11, 13]) while (r % p === 0) r /= p;
+    if (r === 1) return c;
+  }
+  return q;
+}
+
+function primeFactors(n) {
+  const f = [];
+  for (let p = 2; p * p <= n; p++) while (n % p === 0) { f.push(p); n /= p; }
+  if (n > 1) f.push(n);
+  return f;
+}
+
+/** Decimation by q as stages [{q, filter}], applied first to last. The last stage is decimatingFilter (cutoff at the final
+ *  Nyquist); each earlier one is a Kaiser low-pass that passes 0.6 of the final rate and stops what would fold onto it. */
+function decimationStages(q) {
+  if (q < CASCADE_MIN) return [{ q, filter: decimatingFilter(q) }];
+  // the last stage takes the smallest primes until it decimates by at least 8 (a shorter windowed sinc falls off more slowly,
+  // and this stage sets the response near the final Nyquist); the rest are grouped first fit, largest primes first, <= STAGE_MAX
+  const primes = primeFactors(q).sort((a, b) => a - b);
+  let last = 1;
+  while (primes.length > 1 && last < 8) last *= primes.shift();
+  const groups = [];
+  for (const p of primes.reverse()) {
+    const i = groups.findIndex((x) => x * p <= STAGE_MAX);
+    if (i >= 0) groups[i] *= p; else groups.push(p);
+  }
+  if (last === 1 || !groups.length || groups.some((g) => g > STAGE_MAX)) return [{ q, filter: decimatingFilter(q) }]; // a prime: no split
+  groups.sort((a, b) => b - a); // largest first: every later stage runs at a lower rate
+  groups.push(last);
+  const stages = [];
+  let before = 1; // decimation before this stage
+  for (let i = 0; i < groups.length; i++) {
+    const f = groups[i];
+    if (i === groups.length - 1) { stages.push({ q: f, filter: decimatingFilter(f) }); break; }
+    // as fractions of this stage's input rate: keep [0, P], stop from 1/f - P
+    const P = (0.6 * before) / q, width = 1 / f - 2 * P;
+    let filter;
+    if (width < 0.2 / f) filter = decimatingFilter(f);
+    else {
+      let n = Math.ceil((STAGE_ATTEN - 8) / (2.285 * 2 * Math.PI * width)) + 1;
+      if (n % 2 === 0) n++;
+      filter = { h: lowpass(n, 1 / f, kaiser(0.1102 * (STAGE_ATTEN - 8.7))), half: (n - 1) / 2 };
+    }
+    stages.push({ q: f, filter });
+    before *= f;
+  }
+  return stages;
+}
+
+const CASCADE_PIECE = 65536; // first-stage input samples per pass, so a long block does not hold all its input at once
+
+/** As decimateBlock, through the stages of decimationStages: outputs [k0, k1) of the last stage. Every stage's sample is a pure
+ *  function of its index, so blocks join without a seam. */
+function cascadeBlock(read, count, k0, k1, stages, freqOffset, sampleRate) {
+  const out = (i, a, b) => {
+    const { q, filter } = stages[i];
+    if (i === 0) {
+      const y = new Float32Array(2 * (b - a)), piece = Math.max(1, Math.floor(CASCADE_PIECE / q));
+      for (let k = a; k < b; k += piece) {
+        const e = Math.min(b, k + piece);
+        y.set(decimateBlock(read, count, k, e, q, filter, freqOffset, sampleRate), 2 * (k - a));
+      }
+      return y;
+    }
+    const { h, half } = filter, taps = h.length;
+    const ia = a * q - half, x = out(i - 1, ia, (b - 1) * q + half + 1);
+    const y = new Float32Array(2 * (b - a));
+    for (let k = a; k < b; k++) {
+      const base = 2 * (k * q - half - ia);
+      let yr = 0, yi = 0;
+      for (let j = 0; j < taps; j++) { const hj = h[j]; yr += hj * x[base + 2 * j]; yi += hj * x[base + 2 * j + 1]; }
+      y[2 * (k - a)] = yr; y[2 * (k - a) + 1] = yi;
+    }
+    return y;
+  };
+  return out(stages.length - 1, k0, k1);
+}
+
 module.exports = {
   lowpass, hamming, kaiser, decimationFactor, decimatingFilter, resamplingFilter, limitDenominator, resampleRatio, decimateBlock, resampleBlock,
+  smoothFactor, decimationStages, cascadeBlock,
 };

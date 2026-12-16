@@ -84,3 +84,21 @@ test('dispose settles queued and running work instead of leaving it hanging', as
   assert.deepStrictEqual(await pool.run({ type: 'spectrum' }), { cancelled: true }, 'a disposed pool takes no new work');
   assert.strictEqual(pool.workers.length, 0);
 });
+
+test('cancel: queued jobs on the channel resolve cancelled at once, other channels and new jobs run', async (t) => {
+  const pool = new Pool(1);
+  t.after(() => pool.dispose());
+  const d = recording(), view = workerView(d), ch = pool.allocChannel();
+  const req = { t0: 0, t1: 0.25, f0: -5e5, f1: 5e5, cols: 100, fftSize: 256, window: 'hann', lo: -120, hi: 0, levels: 20, maxFft: 4096, part: 0, of: 1 };
+  const g1 = pool.cancel(ch);
+  const first = pool.analyse('persist', view, req, { channel: ch, generation: g1 }); // takes the only worker
+  const queued = pool.analyse('persist', view, req, { channel: ch, generation: g1 }); // waits behind it
+  const other = pool.analyse('measure', view, { t0: 0, t1: 0.1, f0: 90e3, f1: 110e3 }); // no channel: never cancelled
+  const g2 = pool.cancel(ch);
+  assert.strictEqual(g2, g1 + 1);
+  assert.strictEqual(await queued, undefined, 'the queued job was dropped');
+  await first; // finished or stopped part way: either way it settles
+  assert.ok(await other, 'a job on no channel still ran');
+  const fresh = await pool.analyse('persist', view, req, { channel: ch, generation: g2 });
+  assert.ok(fresh && fresh.frames > 0, 'the new generation runs');
+});

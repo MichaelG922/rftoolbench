@@ -21,9 +21,10 @@ function synth(fn) {
   return iq;
 }
 
-/** The strongest frequency (Hz) of real `x` at `rate`, from a 16384-point FFT of its middle, and that tone's amplitude. */
-function dominant(x, rate) {
-  const n = 16384, re = new Float64Array(n), im = new Float64Array(n), o = Math.floor((x.length - n) / 2);
+/** The strongest frequency (Hz) of real `x` at `rate`, from an n-point FFT of its middle, and that tone's amplitude. */
+function dominant(x, rate, n = 16384) {
+  assert.ok(x.length >= n, `${x.length} samples for a ${n}-point FFT`);
+  const re = new Float64Array(n), im = new Float64Array(n), o = Math.floor((x.length - n) / 2);
   let mean = 0;
   for (let k = 0; k < n; k++) mean += x[o + k] / n; // AM carries its carrier as DC: the webview removes it, so does this
   for (let k = 0; k < n; k++) re[k] = (x[o + k] - mean) * (0.5 - 0.5 * Math.cos((2 * Math.PI * k) / n));
@@ -38,7 +39,7 @@ const whole = (iq, p) => audioChunk(reader(iq), p, 0, p.nAudio);
 test('plan: decimated rate covers the box, audio at ~48 kHz, bad boxes refused', () => {
   const desc = { sampleRate: FS, sampleCount: N };
   const p = audioPlan(desc, { t0: 0.1, t1: 0.3, f0: 90e3, f1: 110e3, mode: 'fm' });
-  assert.ok(p.r1 >= 25e3 && p.q === Math.floor(FS / 25e3), `r1 ${p.r1}, q ${p.q}`);
+  assert.ok(p.r1 >= 25e3 && p.q <= Math.floor(FS / 25e3) && p.q >= 0.9 * Math.floor(FS / 25e3), `r1 ${p.r1}, q ${p.q}`);
   assert.ok(Math.abs(p.rate - AUDIO_RATE) / AUDIO_RATE < 1e-3, `audio rate ${p.rate}`);
   assert.strictEqual(p.offset, 100e3);
   assert.ok(Math.abs(p.nAudio / p.rate - 0.2) < 0.001);
@@ -107,4 +108,26 @@ test('wide USB box: audio above 24 kHz does not fold back into the band', () => 
   let rms = 0;
   for (let k = 2000; k < a.length - 2000; k++) rms += a[k] * a[k] / (a.length - 4000);
   assert.ok(Math.sqrt(rms) < 0.01, `alias at ${Math.sqrt(rms)}`);
+});
+
+test('a high-rate recording decimates in stages and still demodulates cleanly, chunk by chunk', () => {
+  const fs = 20e6, n = 1 << 21, fc = 2.3e6, fm = 700, dev = 3e3; // 0.1 s of narrowband FM off-centre, plus a strong tone nearby
+  const read = (start, len) => {
+    const out = new Float32Array(2 * len);
+    for (let k = 0; k < len; k++) {
+      const j = start + k;
+      if (j < 0 || j >= n) continue;
+      const t = j / fs, ph = 2 * Math.PI * fc * t + (dev / fm) * Math.sin(2 * Math.PI * fm * t), ph2 = 2 * Math.PI * (fc + 60e3) * t;
+      out[2 * k] = 0.3 * Math.cos(ph) + 0.6 * Math.cos(ph2); out[2 * k + 1] = 0.3 * Math.sin(ph) + 0.6 * Math.sin(ph2);
+    }
+    return out;
+  };
+  const p = audioPlan({ sampleRate: fs, sampleCount: n }, { t0: 0, t1: n / fs, f0: fc - 6e3, f1: fc + 6e3, mode: 'fm' });
+  assert.ok(p.q >= 16, `q ${p.q}`);
+  const whole = audioChunk(read, p, 0, p.nAudio);
+  const parts = new Float32Array(p.nAudio);
+  for (let m = 0; m < p.nAudio; m += 1777) parts.set(audioChunk(read, p, m, m + 1777), m);
+  assert.deepStrictEqual(parts, whole, 'chunks join without a seam');
+  const d = dominant(whole, p.rate, 4096); // 0.1 s: ~4800 samples, 11.7 Hz bins
+  assert.ok(Math.abs(d.freq - fm) < 15, `tone ${d.freq}`);
 });

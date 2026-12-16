@@ -74,6 +74,17 @@ class Pool {
 
   bump(ch) { return Atomics.add(this.generations, ch, 1) + 1; }
 
+  /** Abandons everything on channel `ch`: queued jobs resolve {cancelled: true} at once, running ones stop at their next check.
+   *  -> the channel's new generation, for the jobs that replace them. */
+  cancel(ch) {
+    const generation = this.bump(ch);
+    this.queue = this.queue.filter((job) => {
+      if (job.task.channel === ch) { job.resolve({ cancelled: true }); return false; }
+      return true;
+    });
+    return generation;
+  }
+
   generation(ch) { return Atomics.load(this.generations, ch); }
 
   run(task, { urgent = false } = {}) {
@@ -90,7 +101,7 @@ class Pool {
     while (this.idle.length && this.queue.length) {
       const job = this.queue.shift();
       const t = job.task;
-      if (t.type === 'rows' && this.generation(t.channel) !== t.generation) { job.resolve({ cancelled: true }); continue; }
+      if (t.channel !== undefined && this.generation(t.channel) !== t.generation) { job.resolve({ cancelled: true }); continue; }
       const w = this.idle.pop();
       this.pending.set(job.id, { job, worker: w });
       w.postMessage({ ...t, id: job.id });
@@ -110,11 +121,7 @@ class Pool {
   /** Computes view `plan` of recording `desc` on `channel`, calling onRows(rows, mean, peak) as chunks finish (rows: the row
    *  indices, coarse passes first). Resolves true when complete, false if a newer view on the channel superseded it. */
   async runView(desc, plan, channel, onRows) {
-    const generation = this.bump(channel);
-    this.queue = this.queue.filter((job) => {
-      if (job.task.type === 'rows' && job.task.channel === channel) { job.resolve({ cancelled: true }); return false; }
-      return true;
-    });
+    const generation = this.cancel(channel);
     const chunks = [];
     for (const pass of rowPasses(plan.rows)) {
       // small chunks in the coarse passes, so they spread over every worker
@@ -136,9 +143,10 @@ class Pool {
     return this.run({ type: 'spectrum', desc, req, maxFft }, { urgent: true });
   }
 
-  /** A box analysis (dsp/analysis.js): type 'measure' or 'timedomain'. -> its result. */
-  async analyse(type, desc, req) {
-    const m = await this.run({ type, desc, req }, { urgent: true });
+  /** A box analysis (dsp/analysis.js): type 'measure' or 'timedomain'; 'audio', 'persist'. -> its result, or undefined if
+   *  `on` {channel, generation} is given and the channel has moved on (pool.cancel) before or while it ran. */
+  async analyse(type, desc, req, on) {
+    const m = await this.run(on ? { type, desc, req, channel: on.channel, generation: on.generation } : { type, desc, req }, { urgent: true });
     return m.result;
   }
 

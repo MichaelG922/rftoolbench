@@ -3,7 +3,7 @@
 // order on any thread and still join without a seam. Every stage is a pure function of "give me samples [a, a + n)" of the stage
 // before it, the same way the extraction channelizer works:
 //
-//   recording --mix to the box centre + FIR decimate by q (channelize.decimateBlock)--> complex baseband at r1 = fs / q
+//   recording --mix to the box centre + FIR decimate by q in stages (channelize.cascadeBlock)--> complex baseband at r1 = fs / q
 //             --box filter (FIR low-pass, cutoff bandwidth / 2)--> the box's band alone
 //             --demodulate--> real audio at r1 (FM: phase step; AM: magnitude; USB / LSB: shift the box edge to 0 Hz, real part)
 //             --polyphase resample r1 -> ~48 kHz (channelize.resampleBlock)--> audio
@@ -11,7 +11,7 @@
 // Levels are left raw (FM: frequency deviation as a fraction of half the box width; AM: magnitude in full scale): the webview's
 // SignalMath.audioPost removes DC and applies a slow AGC across chunks.
 
-const { decimationFactor, decimatingFilter, resamplingFilter, resampleRatio, decimateBlock, lowpass, hamming } = require('./channelize');
+const { decimationFactor, smoothFactor, decimationStages, cascadeBlock, resamplingFilter, resampleRatio, lowpass, hamming } = require('./channelize');
 
 const AUDIO_RATE = 48000;
 const MODES = ['fm', 'am', 'usb', 'lsb'];
@@ -40,7 +40,8 @@ function audioPlan(desc, req) {
   // rate must clear 2 bw, or the upper audio folds back into the band
   const ssb = req.mode === 'usb' || req.mode === 'lsb';
   if (!Number.isFinite(req.t0) || !Number.isFinite(req.t1)) throw new Error('the box has no time span');
-  const q = decimationFactor(fs, Math.max(bw * (ssb ? 2.5 : 1.25), MIN_CHANNEL_RATE));
+  // a factor that splits into stages (decimationStages), so high-rate recordings still play in real time
+  const q = smoothFactor(decimationFactor(fs, Math.max(bw * (ssb ? 2.5 : 1.25), MIN_CHANNEL_RATE)));
   const r1 = fs / q;
   const { up, down } = resampleRatio(r1, AUDIO_RATE);
   const nDec = Math.ceil(count / q);
@@ -63,9 +64,9 @@ function boxFilter(p) {
 /** Complex baseband samples [a, a + n) of the box (after the box filter), interleaved Float64. readWindow(start, n) reads
  *  recording samples relative to the box start (interleaved I/Q, zeros outside the recording). */
 function channel(readWindow, p, a, n) {
-  const dec = cached(`dec:${p.q}`, () => decimatingFilter(p.q));
+  const stages = cached(`dec:${p.q}`, () => decimationStages(p.q));
   const bf = boxFilter(p), h = bf.half;
-  const d = decimateBlock(readWindow, p.count, a - h, a + n + h, p.q, dec, p.offset, p.fs);
+  const d = cascadeBlock(readWindow, p.count, a - h, a + n + h, stages, p.offset, p.fs);
   if (!h) return Float64Array.from(d);
   const out = new Float64Array(2 * n), taps = bf.h;
   for (let k = 0; k < n; k++) {

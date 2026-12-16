@@ -146,8 +146,8 @@ const PERSIST_FRAME_BUDGET = 65536; // frames per persistence request; a longer 
 /** Persistence over every FFT frame: req {t0, t1, f0, f1, cols, fftSize, window, lo, hi (dBFS), levels, part, of} -> the frames
  *  of [t0, t1) back to back (or PERSIST_FRAME_BUDGET of them evenly spaced), this call taking share `part` of `of`, each frame's
  *  pooled power per column binned by level: {plan (the spectrum's bins), hist (Uint32Array levels x cols, row 0 = hi), frames,
- *  total (frames in the whole request)}. Parts sum to the whole. */
-function persistFrames(reader, desc, req, maxFft) {
+ *  total (frames in the whole request)}. Parts sum to the whole. null once cancelled() turns true (checked between reads). */
+function persistFrames(reader, desc, req, maxFft, cancelled = () => false) {
   const fs = desc.sampleRate;
   const p = planView(desc, { ...req, t0: 0, t1: desc.sampleCount / fs, rows: 1, detail: 'sparse' }, maxFft);
   const n = p.fftSize, cols = p.outCols, levels = Math.max(2, Math.min(1024, req.levels | 0)), scale = levels / (req.hi - req.lo);
@@ -160,6 +160,7 @@ function persistFrames(reader, desc, req, maxFft) {
   const ref = windowFor(p.window, n).sum ** 2, step = avail / Math.max(1, total);
   let block = null;
   for (let j = j0; j < j1;) {
+    if (cancelled()) return null;
     // back to back frames are read 64 at a time; spaced ones one by one
     const g = step === 1 ? Math.min(64, j1 - j) : 1, start = a + Math.floor(j * step) * n;
     block = reader.read(start, g * n, block);

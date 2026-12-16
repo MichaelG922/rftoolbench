@@ -26,6 +26,12 @@
 - About 70 more unit tests (110 in all): datatypes, format edge cases, the channelizer against reference implementations,
   extraction refusals, the worker pool, the viewer session protocol, and package / page consistency.
 
+### Changed
+- **Listen keeps up with high-rate recordings:** the box is decimated in stages (short, wide-transition filters first, the same
+  final filter as before) and the mixer uses a table instead of a running oscillator. A 250 ms audio chunk from a 20 Msps
+  recording took ~500–650 ms; now ~170–280 ms per worker, with three chunks in flight. Extraction's mixer is faster too.
+- A new persistence request stops the one before it on the workers (zooming quickly no longer queues stale work).
+
 ### Fixed
 - A worker thread that died mid-job left its view, measurement or spectrum waiting for ever; the job now fails with a
   message and a new worker takes its place. Closing the pool settles running jobs as well as queued ones.

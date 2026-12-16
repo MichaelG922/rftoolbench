@@ -144,3 +144,58 @@ test('resampleBlock keeps a tone at its frequency and level', () => {
   assert.ok(Math.abs(amp - 0.4) < 0.005, `amplitude ${amp}`);
   assert.ok(Math.abs((dphi * fsOut) / (2 * Math.PI) - f) < 1, `frequency ${(dphi * fsOut) / (2 * Math.PI)}`);
 });
+
+// ---- multi-stage decimation (audio monitor) ----
+const { smoothFactor, decimationStages, cascadeBlock } = require('../src/dsp/channelize');
+
+/** A single complex tone, as a read function over an infinite-ish window of `count` samples. */
+const toneReader = (f, fs, amp = 1) => (start, n) => {
+  const out = new Float32Array(2 * n);
+  for (let k = 0; k < n; k++) { const ph = (2 * Math.PI * f * (start + k)) / fs; out[2 * k] = amp * Math.cos(ph); out[2 * k + 1] = amp * Math.sin(ph); }
+  return out;
+};
+const rms = (y, from = 0) => { let s = 0, m = 0; for (let k = from; k < y.length / 2; k++, m++) s += y[2 * k] ** 2 + y[2 * k + 1] ** 2; return Math.sqrt(s / m); };
+
+test('smoothFactor / decimationStages: factors multiply to q, few stages, small q untouched', () => {
+  for (const q of [2, 8, 15]) { assert.strictEqual(smoothFactor(q), q); assert.strictEqual(decimationStages(q).length, 1); }
+  for (const q of [16, 80, 128, 1666, 1667, 4166, 9973]) {
+    const s = smoothFactor(q);
+    assert.ok(s <= q && s >= 0.9 * q, `${q} -> ${s}`);
+    const st = decimationStages(s);
+    assert.strictEqual(st.reduce((p, x) => p * x.q, 1), s, `stages of ${s}`);
+    assert.ok(st.every((x) => x.q <= 32) || st.length === 1, `${s}: ${st.map((x) => x.q)}`);
+    assert.deepStrictEqual(st[st.length - 1].filter.h, decimatingFilter(st[st.length - 1].q).h, 'last stage is the single-stage design');
+  }
+  for (const q of [17, 31, 9973]) assert.strictEqual(decimationStages(q).length, 1, `prime ${q} does not split`);
+});
+
+test('cascadeBlock: blocks join exactly, and in-band it matches the single-stage decimator', () => {
+  const fs = 2e6, q = 160, n = 400, count = q * n;
+  const x = signal(count, fs), read = reader(x, count), stages = decimationStages(q);
+  assert.ok(stages.length >= 2);
+  const whole = cascadeBlock(read, count, 0, n, stages, 3000, fs);
+  const parts = new Float32Array(2 * n);
+  for (const [a, b] of [[0, 37], [37, 38], [38, 211], [211, n]]) parts.set(cascadeBlock(read, count, a, b, stages, 3000, fs), 2 * a);
+  assert.deepStrictEqual(parts, whole);
+  // the 1234 Hz tone, moved to -1766 Hz, is well inside fs / q / 2 = 6.25 kHz: both decimators keep it the same (away from edges)
+  const single = decimateBlock(read, count, 0, n, q, decimatingFilter(q), 3000, fs);
+  let err = 0;
+  for (let k = 40; k < n - 40; k++) err = Math.max(err, Math.hypot(whole[2 * k] - single[2 * k], whole[2 * k + 1] - single[2 * k + 1]));
+  assert.ok(err < 1e-3, `max difference ${err}`);
+});
+
+test('cascadeBlock: what would alias onto the output band is rejected, as single-stage', () => {
+  const fs = 20e6, q = 1664, r1 = fs / q, stages = decimationStages(q), n = 300, count = 1e12;
+  const leak = (f, st) => 20 * Math.log10(rms(st ? cascadeBlock(toneReader(f, fs), count, 0, n, st, 0, fs)
+    : decimateBlock(toneReader(f, fs), count, 0, n, q, decimatingFilter(q), 0, fs), 20) + 1e-30);
+  // tones that the early stages alone must stop (they fold onto the band at the first stage's output, or far out)
+  for (const f of [fs / stages[0].q + 0.25 * r1, 7.25 * r1, 3.3 * r1]) {
+    const db = leak(f, stages);
+    assert.ok(db < -70, `tone at ${(f / r1).toFixed(2)} r1 leaks at ${db.toFixed(1)} dB`);
+  }
+  // just past the final Nyquist the last stage decides, the same filter as single-stage
+  const near = leak(0.7 * r1, stages), single = leak(0.7 * r1, null);
+  assert.ok(near < single + 1, `0.7 r1: cascade ${near.toFixed(1)} dB, single-stage ${single.toFixed(1)} dB`);
+  const pass = cascadeBlock(toneReader(0.2 * r1, fs), count, 0, n, stages, 0, fs);
+  assert.ok(Math.abs(rms(pass, 20) - 1) < 0.01, `passband gain ${rms(pass, 20)}`);
+});

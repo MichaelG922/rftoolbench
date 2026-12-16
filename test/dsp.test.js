@@ -221,3 +221,16 @@ test('persistFrames counts every frame: a burst on a quarter of the time shows a
   for (let k = 0; k < whole.hist.length; k++) assert.strictEqual(parts[0].hist[k] + parts[1].hist[k] + parts[2].hist[k], whole.hist[k]);
   reader.close();
 });
+
+test('persistFrames stops when cancelled, between reads', () => {
+  const { persistFrames } = require('../src/dsp/spectrogram');
+  const p = path.join(tmpdir(), 'cancel_1Msps.cf32');
+  fs.writeFileSync(p, encode(tones(1 << 18, 1e6, [{ f: 1e5, amp: 0.5 }]), 'cf32_le'));
+  const view = workerView(describe(p)), reader = new SampleReader(view);
+  const req = { t0: 0, t1: 0.26, f0: -5e5, f1: 5e5, cols: 100, fftSize: 256, window: 'hann', lo: -120, hi: 0, levels: 20, part: 0, of: 1 };
+  let checks = 0;
+  assert.strictEqual(persistFrames(reader, view, req, 4096, () => ++checks > 2), null);
+  assert.strictEqual(checks, 3, 'it stopped at the first check after cancelling');
+  assert.ok(persistFrames(reader, view, req, 4096, () => false).frames > 0);
+  reader.close();
+});

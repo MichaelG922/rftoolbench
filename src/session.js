@@ -35,6 +35,7 @@ class ViewerSession {
     this.channel = pool.allocChannel();
     this.overviewChannel = pool.allocChannel(); // the minimap's whole-recording image
     this.scanChannel = pool.allocChannel(); // new-energy scans
+    this.persistChannel = pool.allocChannel(); // persistence: a newer request abandons the one before
     this.viewSeq = { view: 0, overview: 0 }; // the latest id asked for, per kind
   }
 
@@ -214,8 +215,9 @@ class ViewerSession {
     const desc = this.getDesc();
     if (desc.missing.length) return;
     this.persistId = msg.reqId;
+    const on = { channel: this.persistChannel, generation: this.pool.cancel(this.persistChannel) }; // stop the previous request
     const view = formats.workerView(desc), of = this.pool.size, req = { ...msg, maxFft: this.options.maxFft() };
-    const parts = await Promise.all(Array.from({ length: of }, (_, part) => this.pool.analyse('persist', view, { ...req, part, of })));
+    const parts = await Promise.all(Array.from({ length: of }, (_, part) => this.pool.analyse('persist', view, { ...req, part, of }, on)));
     if (this.persistId !== msg.reqId || parts.some((r) => !r)) return; // superseded while computing
     const hist = parts[0].hist;
     for (const r of parts.slice(1)) for (let k = 0; k < hist.length; k++) hist[k] += r.hist[k];
@@ -226,7 +228,7 @@ class ViewerSession {
 
   dispose() {
     this.audioId = 0;
-    for (const ch of [this.channel, this.overviewChannel, this.scanChannel]) this.pool.releaseChannel(ch);
+    for (const ch of [this.channel, this.overviewChannel, this.scanChannel, this.persistChannel]) this.pool.releaseChannel(ch);
   }
 }
 

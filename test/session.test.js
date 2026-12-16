@@ -147,9 +147,9 @@ test('other messages go to the host handlers; a throwing handler becomes an erro
   assert.deepStrictEqual(of('error').map((m) => m.message), ['disk full']);
 });
 
-test('dispose releases the session\'s three channels for reuse', (t) => {
+test('dispose releases the session\'s four channels for reuse', (t) => {
   const { s, pool } = setup(t);
-  const mine = [s.channel, s.overviewChannel, s.scanChannel];
+  const mine = [s.channel, s.overviewChannel, s.scanChannel, s.persistChannel];
   s.dispose();
   assert.deepStrictEqual([...pool.freeChannels].sort(), mine.sort());
   s.dispose = () => {}; // already done (the t.after hook calls it again)
@@ -206,6 +206,14 @@ test('persist: the pool\'s parts are summed into one histogram', async (t) => {
     for (let l = 0; l < 60; l++) n += m.hist[l * cols + c];
     assert.strictEqual(n, frames, `column ${c}`);
   }
+});
+
+test('persist: a newer request abandons the one in flight; only the newest is posted', async (t) => {
+  const { s, of } = setup(t);
+  const req = { t0: 0, t1: 0.13, f0: -5e5, f1: 5e5, cols: 200, fftSize: 256, window: 'hann', lo: -120, hi: 0, levels: 60 };
+  await Promise.all([s.handle({ type: 'persist', reqId: 1, ...req }), s.handle({ type: 'persist', reqId: 2, ...req, t1: 0.05 })]);
+  assert.deepStrictEqual(of('persist').map((m) => m.reqId), [2]);
+  assert.strictEqual(of('persist')[0].frames, Math.floor((0.05 * 1e6) / 256));
 });
 
 test('audio: a failed job ends the stream with audioEnd {error}, without an unhandled rejection', async (t) => {

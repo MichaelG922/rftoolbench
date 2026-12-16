@@ -42,7 +42,9 @@ parentPort.on('message', (msg) => {
       return;
     }
     if (msg.type === 'persist') {
-      const r = persistFrames(readerFor(msg.desc), msg.desc, msg.req, msg.req.maxFft);
+      const cancelled = msg.channel === undefined ? () => false : () => Atomics.load(generations, msg.channel) !== msg.generation;
+      const r = persistFrames(readerFor(msg.desc), msg.desc, msg.req, msg.req.maxFft, cancelled);
+      if (!r) { parentPort.postMessage({ id: msg.id, cancelled: true }); return; }
       parentPort.postMessage({ id: msg.id, result: r }, [r.hist.buffer]);
       return;
     }
