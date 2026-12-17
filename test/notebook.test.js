@@ -127,6 +127,17 @@ test('the bridge: rows for a view through the worker pool; zoom; only the helper
   assert.strictEqual(a, null);
   assert.strictEqual(b.reqId, 'b');
   assert.strictEqual(await bridge.handle({ type: 'nonsense' }), null);
+  // more outputs than kept channels loading at once: every one is answered
+  const many = await Promise.all(Array.from({ length: 20 }, (_, i) => bridge.handle({ type: 'view', file: ref.file, output: `open${i}`, reqId: i, rows: 64, cols: 256 })));
+  assert.deepStrictEqual(many.map((x) => x && x.type), Array(20).fill('view'));
+  assert.ok(bridge.channels.size <= nb.NotebookBridge.MAX_CHANNELS, `${bridge.channels.size} kept`);
+  // files swapped after a view was drawn: checked again
+  const swap = shownTone(tmp, 100e3, ', path=' + JSON.stringify(path.join(tmp, 'swap'))).ref;
+  assert.strictEqual((await bridge.handle({ type: 'view', file: swap.file, output: 's', reqId: 1, rows: 4, cols: 16 })).type, 'view');
+  fs.rmSync(swap.file.replace('-meta', '-data'));
+  fs.symlinkSync(secret, swap.file.replace('-meta', '-data'));
+  assert.match((await bridge.handle({ type: 'view', file: swap.file, output: 's', reqId: 2 })).error, /not written by/);
+  assert.match((await bridge.handle({ type: 'open', file: swap.file })).error, /not written by/);
   // pool channels: a few kept (least recently used given back), released on dispose; the viewers' channels never run out
   for (let i = 0; i < 300; i++) assert.strictEqual((await bridge.handle({ type: 'view', file: ref.file, output: `many${i}`, reqId: i, rows: 4, cols: 16 })).type, 'view');
   assert.ok(bridge.channels.size <= nb.NotebookBridge.MAX_CHANNELS);
@@ -152,6 +163,8 @@ test('the helper: non-finite rates, odd paths and masked arrays; path= recording
   fails('1e3, fc=float("nan")', /fc .* finite/);
   fails('1e3, fc=float("inf")', /fc .* finite/);
   for (const p of ["''", "'.'", "'sub/'", "'..'"]) fails(`1e3, path=${p}`, /path= names the recording/);
+  fs.mkdirSync(path.join(tmp, 'afolder'));
+  fails(`1e3, path=${JSON.stringify(path.join(tmp, 'afolder'))}`, /not a folder/);
   const out = JSON.parse(py(`
 import json, os, warnings, numpy as np
 from rftoolbench_show import show

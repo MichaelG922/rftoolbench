@@ -16,30 +16,37 @@ const HELPER_FILE = path.join(__dirname, '..', 'python', 'rftoolbench_show.py');
 
 const MAX_META = 1 << 20; // show() writes a few hundred bytes
 
-/** The recording an output names, if it looks like one the helper wrote: -> desc. Throws a message for the renderer otherwise.
- *  Both files must be plain files (not links, pipes or devices) and the metadata small; errors never echo file contents. The
- *  recorder tag is a sanity check, not a proof: anyone can write it (see the README). */
-function openShown(file) {
+const notOurs = (file) => new Error(`${path.basename(file)} was not written by rftoolbench show()`);
+
+/** The output's file and its data file are plain files (not links, pipes or devices), the metadata small. Throws otherwise.
+ *  Errors never echo file contents. Run on every request: the files may be swapped after a view was drawn. */
+function checkFiles(file) {
   if (typeof file !== 'string' || !path.isAbsolute(file) || !/\.sigmf-meta$/i.test(file)) throw new Error('not a recording from rftoolbench show()');
-  const notOurs = () => new Error(`${path.basename(file)} was not written by rftoolbench show()`);
   const plain = (f) => {
     let st;
     try { st = fs.lstatSync(f); } catch (e) {
       if (e.code === 'ENOENT') throw new Error(`${path.basename(file)} is gone: run the cell again (temporary files do not outlive a restart; a kernel on another machine writes where VS Code cannot read)`);
-      throw notOurs();
+      throw notOurs(file);
     }
-    if (!st.isFile()) throw notOurs();
+    if (!st.isFile()) throw notOurs(file);
     return st;
   };
-  if (plain(file).size > MAX_META) throw notOurs();
+  if (plain(file).size > MAX_META) throw notOurs(file);
   plain(file.replace(/\.sigmf-meta$/i, '.sigmf-data'));
+}
+
+/** The recording an output names, if it looks like one the helper wrote: -> desc. Throws a message for the renderer otherwise.
+ *  The recorder tag is a sanity check, not a proof: anyone can write it (see the README). */
+function openShown(file) {
+  checkFiles(file);
   let meta;
-  try { meta = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw notOurs(); }
-  if (!meta || !meta.global || meta.global['core:recorder'] !== RECORDER) throw notOurs();
+  try { meta = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw notOurs(file); }
+  if (!meta || !meta.global || meta.global['core:recorder'] !== RECORDER) throw notOurs(file);
   const desc = formats.describe(file);
   if (desc.missing.length) throw new Error(`${path.basename(file)}: unknown ${desc.missing.join(', ')}`);
   return desc;
 }
+
 
 class NotebookBridge {
   /** pool: dsp/pool; options: {maxFft()}; open(file): opens a recording in the full viewer. */
@@ -52,24 +59,41 @@ class NotebookBridge {
     this.channels = new Map();
   }
 
+  /** The output's channel, marked busy until done(key). Only idle channels are given back to stay within MAX_CHANNELS: a busy
+   *  one's request would be cancelled with no reply (several outputs load at once when a notebook opens). */
   channel(key) {
-    let ch = this.channels.get(key);
-    if (ch !== undefined) { this.channels.delete(key); this.channels.set(key, ch); return ch; }
-    if (this.channels.size >= NotebookBridge.MAX_CHANNELS) this.release(this.channels.keys().next().value);
-    ch = this.pool.allocChannel();
-    this.channels.set(key, ch);
-    return ch;
+    let c = this.channels.get(key);
+    if (c) this.channels.delete(key);
+    else c = { ch: this.pool.allocChannel(), busy: 0 };
+    c.busy++;
+    this.channels.set(key, c);
+    this.trim();
+    return c.ch;
+  }
+
+  done(key) {
+    const c = this.channels.get(key);
+    if (c) c.busy--;
+    this.trim();
+  }
+
+  trim() {
+    for (const [k, c] of [...this.channels]) {
+      if (this.channels.size <= NotebookBridge.MAX_CHANNELS) return;
+      if (!c.busy) this.release(k);
+    }
   }
 
   release(key) {
-    const ch = this.channels.get(key);
-    if (ch === undefined) return;
+    const c = this.channels.get(key);
+    if (!c) return;
     this.channels.delete(key);
-    this.pool.cancel(ch);
-    this.pool.releaseChannel(ch);
+    this.pool.cancel(c.ch);
+    this.pool.releaseChannel(c.ch);
   }
 
   desc(file) {
+    checkFiles(file);
     const st = (() => { try { return fs.statSync(file).mtimeMs; } catch { return null; } })();
     const hit = this.descs.get(file);
     if (hit && hit.mtime === st) return hit.desc;
@@ -102,9 +126,12 @@ class NotebookBridge {
       const plan = planView(desc, req, this.options.maxFft());
       const key = String(m.output || '');
       const mean = new Float32Array(plan.rows * plan.outCols).fill(NaN);
-      const done = await this.pool.runView(formats.workerView(desc), plan, this.channel(key), (rows, part) => {
-        rows.forEach((r, k) => mean.set(part.subarray(k * plan.outCols, (k + 1) * plan.outCols), r * plan.outCols));
-      });
+      let done;
+      try {
+        done = await this.pool.runView(formats.workerView(desc), plan, this.channel(key), (rows, part) => {
+          rows.forEach((r, k) => mean.set(part.subarray(k * plan.outCols, (k + 1) * plan.outCols), r * plan.outCols));
+        });
+      } finally { this.done(key); }
       if (!done) return null; // replaced by a newer request
       return {
         type: 'view', reqId: m.reqId, output: m.output,

@@ -117,6 +117,8 @@ def show(x, fs, fc=None, name=None, path=None):
         if not p or p.endswith(('/', os.sep)) or os.path.basename(p) in ('', '.', '..'):
             raise ValueError('path= names the recording (a file name, without a trailing /); got %r' % (path,))
         base = os.path.abspath(p)
+        if os.path.isdir(base):
+            raise ValueError('path= names the recording, not a folder: %r is a folder (add a file name)' % (path,))
         os.makedirs(os.path.dirname(base), exist_ok=True)
     meta = {
         'global': {'core:datatype': 'cf32_le', 'core:sample_rate': fs, 'core:version': '1.0.0', 'core:recorder': RECORDER,
