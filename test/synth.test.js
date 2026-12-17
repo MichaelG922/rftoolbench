@@ -160,6 +160,10 @@ test('recipes: typos and impossible values are refused with what is wrong', () =
   // a band ending exactly at the Nyquist edge is outside it
   bad({ signals: [{ type: 'noise', bandwidth: 200e3, frequency: 400e3, snr_db: 10 }] }, /outside ±500000/);
   S.normalise({ signals: [{ type: 'tone', power_dbfs: 6 }], noise_dbfs: null });
+  // a level the file cannot hold, however it is reached
+  bad({ signals: [{ type: 'tone', snr_db: 400 }] }, /comes to 350\.0 dBFS; at most \+20/);
+  bad({ noise_dbfs: 30 }, /noise_dbfs must be a number \(dBFS\), at most \+20/);
+  bad({ signals: [{ type: 'noise', bandwidth: 1e6, snr_db: 10 }] }, /under the sample rate/);
   S.normalise(S.EXAMPLE);
 });
 
@@ -232,6 +236,11 @@ test('the command: a recipe from the explorer or the open editor, written beside
   const errors = stub.log.error.length;
   await cmd.generate(stub.vscode.Uri.file(other));
   assert.ok(/not a recipe/.test(stub.log.error[errors]), stub.log.error[errors]);
+  // an open recipe with a JSON error: the error, not an offer to start over
+  stub.vscode.window.activeTextEditor = { document: { uri: stub.vscode.Uri.file(path.join(dir, 'broken.recipe.json')), fileName: path.join(dir, 'broken.recipe.json'), languageId: 'json', getText: () => '{"signals": [' } };
+  const before = stub.log.error.length;
+  await cmd.generate();
+  assert.match(stub.log.error[before], /broken\.recipe\.json: /);
   // nothing to generate from: offers the example
   stub.vscode.window.activeTextEditor = undefined;
   stub.answers.info.push(undefined);

@@ -7,8 +7,6 @@ const synth = require('./synth');
 
 const { RECORDER } = synth;
 
-/** The recipe to use: the file given (explorer), or the active editor's JSON when it is one; null if neither.
- *  -> {recipe, file} (throws on bad JSON). */
 /** A parsed JSON value that is a recipe: an object with a "signals" list or a "sample_rate". */
 const isRecipe = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && (Array.isArray(v.signals) || 'sample_rate' in v);
 
@@ -26,7 +24,11 @@ function findRecipe(uri) {
   const ed = vscode.window.activeTextEditor;
   if (ed && (ed.document.languageId === 'json' || ed.document.languageId === 'jsonc' || /\.json$/i.test(ed.document.fileName))) {
     let recipe;
-    try { recipe = JSON.parse(ed.document.getText()); } catch { return null; }
+    try { recipe = JSON.parse(ed.document.getText()); } catch (e) {
+      // a file named as a recipe: its error, not an offer to start over
+      if (/\.recipe\.json$/i.test(ed.document.fileName)) throw new Error(`${path.basename(ed.document.fileName)}: ${e.message}`);
+      return null;
+    }
     if (isRecipe(recipe)) return { recipe, file: ed.document.uri.scheme === 'file' && !ed.document.isUntitled ? ed.document.fileName : null };
   }
   return null;

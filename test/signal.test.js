@@ -250,7 +250,7 @@ test('regressions: no hangs on absurd symbol rates or eye outliers; no false lin
   assert.strictEqual(S.symbolPhase(x, RATE, 1e9), 0, 'symbol rate far above the sample rate');
   x[100] = 1e6; // one huge outlier in a flat series
   S.eye(x, RATE, 4800, 0);
-  assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+  assert.ok(Date.now() - t < 3000, `took ${Date.now() - t} ms`); // a hang, not a speed limit: the suite runs in parallel
   // noise filtered to 30 % of the band, as the I/Q window always is (wider than the box)
   const nz = noise(1 << 16, 13), re = new Float64Array(nz.i), im = new Float64Array(nz.q), N = re.length;
   S.fft(re, im);
@@ -321,4 +321,33 @@ test('symbol rate through the box extraction: tight and wide boxes, and a tone w
       } finally { reader.close(); }
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('no symbol rate for noise, chirps, or a tone anywhere in its box; none at the window\'s own rate', () => {
+  const r = rng(11), n = 1 << 16;
+  const make = (fn) => { const i = new Float32Array(n), q = new Float32Array(n); for (let k = 0; k < n; k++) { const [a, b] = fn(k); i[k] = a; q[k] = b; } return { i, q, rate: RATE, n }; };
+  const g = () => (r() - 0.5) * 0.02;
+  // white noise, with and without a box width
+  for (const bandwidth of [undefined, 0.8 * RATE]) assert.strictEqual(S.estimateSymbolRate({ ...make(() => [g(), g()]), bandwidth }), null, `noise, box ${bandwidth}`);
+  // a chirp across most of the box
+  assert.strictEqual(S.estimateSymbolRate({ ...make((k) => { const ph = Math.PI * (-15000 + (30000 * k) / n) * (k / RATE); return [Math.cos(ph) + g(), Math.sin(ph) + g()]; }), bandwidth: 0.8 * RATE }), null, 'chirp');
+  // a tone off-centre in its box, at several places and levels: the noise band's edges are not symbols
+  for (const f of [-15000, -3000, 0, 7000, 17000]) for (const a of [0.05, 1]) {
+    const e = S.estimateSymbolRate({ ...make((k) => [a * Math.cos((2 * Math.PI * f * k) / RATE) + g(), a * Math.sin((2 * Math.PI * f * k) / RATE) + g()]), bandwidth: 0.8 * RATE });
+    assert.strictEqual(e, null, `tone at ${f} Hz, amplitude ${a}: ${JSON.stringify(e)}`);
+  }
+});
+
+test('symbol rate: a signal beside a weaker one is still found; the estimate stays quick on the largest window', () => {
+  // QPSK at 2400 Bd with a chirp beside it: the band is not narrowed to either
+  const sig = psk(4, 2400, -8000, 1 << 16);
+  const chirp = (k) => Math.PI * (6000 + (6000 * k) / sig.i.length) * (k / RATE);
+  const i = Float32Array.from(sig.i, (v, k) => v + 0.3 * Math.cos(chirp(k))), q = Float32Array.from(sig.q, (v, k) => v + 0.3 * Math.sin(chirp(k)));
+  const e = S.estimateSymbolRate({ i, q, rate: RATE, n: i.length, bandwidth: 0.8 * RATE });
+  assert.ok(e && Math.abs(e.rate - 2400) / 2400 < 0.01, JSON.stringify(e));
+  // 2^18 samples (the I/Q window's largest): the estimator takes the middle 2^17
+  const big = psk(2, 4800, 1000, 1 << 18), t = Date.now();
+  const b = S.estimateSymbolRate(big);
+  assert.ok(b && Math.abs(b.rate - 4800) / 4800 < 0.01, JSON.stringify(b));
+  assert.ok(Date.now() - t < 8000, `took ${Date.now() - t} ms`);
 });

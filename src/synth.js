@@ -62,7 +62,7 @@ function normalise(recipe) {
   if (Math.round(r.duration * r.sample_rate) > MAX_SAMPLES) throw new Error(`${Math.round(r.duration * r.sample_rate)} samples: at most ${MAX_SAMPLES}`);
   if (!isNum(r.center_frequency)) throw new Error('center_frequency must be a number (Hz)');
   if (!(Number.isInteger(r.seed) && r.seed >= 0 && r.seed < 2 ** 32)) throw new Error('seed must be a whole number from 0 to 2^32 - 1');
-  if (r.noise_dbfs !== null && !isNum(r.noise_dbfs)) throw new Error('noise_dbfs must be a number (dBFS) or null for no noise');
+  if (r.noise_dbfs !== null && !(isNum(r.noise_dbfs) && r.noise_dbfs <= 20)) throw new Error('noise_dbfs must be a number (dBFS), at most +20, or null for no noise');
   if (!DATATYPES.includes(r.datatype)) throw new Error(`datatype must be one of ${DATATYPES.join(', ')}`);
   if (typeof r.description !== 'string') throw new Error('description must be text');
   if (!Array.isArray(r.signals)) throw new Error('signals must be a list');
@@ -109,8 +109,11 @@ function signal(s, k, r) {
     if (!(isNum(o.rolloff) && o.rolloff > 0 && o.rolloff <= 1)) throw new Error(`${where}: rolloff must be in (0, 1]`);
   }
   if (s.type === 'chirp') { o.to = s.to ?? o.frequency; if (!isNum(o.to) || Math.abs(o.to) >= nyq) throw new Error(`${where}: to (Hz) must be within ±${nyq}`); }
-  if (s.type === 'noise') { o.bandwidth = s.bandwidth ?? r.sample_rate / 10; if (!(isNum(o.bandwidth) && o.bandwidth > 0 && o.bandwidth <= r.sample_rate)) throw new Error(`${where}: bandwidth must be positive, at most the sample rate`); }
+  if (s.type === 'noise') { o.bandwidth = s.bandwidth ?? r.sample_rate / 10; if (!(isNum(o.bandwidth) && o.bandwidth > 0 && o.bandwidth < r.sample_rate)) throw new Error(`${where}: bandwidth must be positive and under the sample rate (the band must fit inside ±sample_rate / 2)`); }
   o.noiseBandwidth = noiseBandwidth(o, r);
+  // however it is set, a level the file can hold: at most +20 dBFS (snr_db and noise_dbfs could otherwise go anywhere)
+  const dbfs = 10 * Math.log10(powerOf(o, r));
+  if (!(dbfs <= 20)) throw new Error(`${where}: its level comes to ${dbfs.toFixed(1)} dBFS; at most +20 (lower snr_db or noise_dbfs)`);
   const [lo, hi] = occupied(o, r);
   if (lo <= -nyq || hi >= nyq) throw new Error(`${where}: occupies ${lo} to ${hi} Hz, outside ±${nyq} (move it or lower its rate)`);
   return o;

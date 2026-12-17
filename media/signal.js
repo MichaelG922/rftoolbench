@@ -130,10 +130,23 @@
     const top = maxHz ? Math.min(count, Math.floor(maxHz / binHz) + 1) : count; // lines searched below maxHz only
     let best = -1;
     for (let j = skip; j < top; j++) if (best < 0 || db[j] > db[best]) best = j;
-    const W = 16, side = (a, b) => { const v = Array.from(db.slice(Math.max(skip, a), Math.min(count, b))).filter(Number.isFinite).sort((x, y) => x - y); return v.length >= W / 2 ? v[v.length >> 1] : Infinity; };
+    const W = 16, buf = new Float64Array(W + 2);
+    // the median of db over [a, b) (finite entries; at least W / 2 of them), by insertion into a small buffer
+    const side = (a, b) => {
+      let m = 0;
+      for (let k = Math.max(skip, a), e = Math.min(count, b); k < e; k++) {
+        const v = db[k];
+        if (!Number.isFinite(v)) continue;
+        let q = m++;
+        while (q > 0 && buf[q - 1] > v) { buf[q] = buf[q - 1]; q--; }
+        buf[q] = v;
+      }
+      return m >= W / 2 ? buf[m >> 1] : Infinity;
+    };
     // a band edge (the box filter's, or the edge of noise mixed with a tone in |x|^2) is a step: one side well over the other.
     // A line stands over both.
-    const isStep = (j) => { const l = side(j - W - 2, j - 2), r = side(j + 3, j + W + 3); return Number.isFinite(l) && Number.isFinite(r) && Math.abs(l - r) > 10 && db[j] - Math.min(l, r) < Math.abs(l - r) + 6; };
+    const stepLR = (j, l, r) => Number.isFinite(l) && Number.isFinite(r) && Math.abs(l - r) > 10 && db[j] - Math.min(l, r) < Math.abs(l - r) + 6;
+    const isStep = (j) => stepLR(j, side(j - W - 2, j - 2), side(j + 3, j + W + 3));
     if (real && best >= 0) {
       for (let j = skip + 1; j < best; j++) {
         if (db[j] >= db[best] - 6 && db[j] >= db[j - 1] && db[j] >= db[j + 1]) { best = j; break; }
@@ -147,19 +160,21 @@
       // frequencies): take the narrow line standing furthest over its surroundings, if one stands 15 dB clear (noise alone
       // puts a bin that far over its median about once in 10^9)
       // over the floor interpolated between its sides (a line on a slope), and at least 6 dB over each side (not a band edge)
-      const stand = (j) => {
-        const l = side(j - W - 2, j - 2), r = side(j + 3, j + W + 3);
-        return db[j] - Math.max(l, r) < 6 || isStep(j) ? -Infinity : db[j] - (l + r) / 2;
-      };
+      // each local maximum's standing, worked out once (the side medians are most of the cost)
+      const stands = new Float64Array(top).fill(-Infinity);
       let line = -1, lineStand = -Infinity;
       for (let j = skip + 1; j < top - 1; j++) {
         if (!(db[j] >= db[j - 1] && db[j] >= db[j + 1])) continue;
-        const st = stand(j);
+        const l = side(j - W - 2, j - 2);
+        if (db[j] - l < 6) continue; // not 6 dB over its left side: not a line, whatever the right
+        const r = side(j + 3, j + W + 3);
+        const st = db[j] - Math.max(l, r) < 6 || stepLR(j, l, r) ? -Infinity : db[j] - (l + r) / 2;
+        stands[j] = st;
         if (st >= 15 && st > lineStand) { line = j; lineStand = st; }
       }
       if (line >= 0) {
         // the fundamental: the lowest line standing within 6 dB as clear
-        for (let j = skip + 1; j < line; j++) if (db[j] >= db[j - 1] && db[j] >= db[j + 1] && stand(j) >= Math.max(15, lineStand - 6)) { line = j; break; }
+        for (let j = skip + 1; j < line; j++) if (stands[j] >= Math.max(15, lineStand - 6)) { line = j; break; }
         best = line;
         fallback = true;
       } else if (isStep(was)) best = -1; // only an edge: no line
@@ -196,16 +211,29 @@
    *  stands at least `minProminence` dB over its spectrum's median (no periodic symbol structure found). */
   const plain = ({ rate, kind, prominence }) => ({ rate, kind, prominence });
   function estimateSymbolRate(iq, { minProminence = 10, maxFft = 65536 } = {}) {
+    if (iq.i.length < 256) return null; // too short for a spectrum line to mean anything
+    // at most the middle 2^17 samples: plenty of symbols for any rate the window can show, and half the time of 2^18 (this runs
+    // on the webview's thread)
+    const MAX_IN = 1 << 17;
+    if (iq.i.length > MAX_IN) {
+      const o = (iq.i.length - MAX_IN) >> 1, cut = (a) => (a.subarray ? a.subarray(o, o + MAX_IN) : a.slice(o, o + MAX_IN));
+      iq = { ...iq, i: cut(iq.i), q: cut(iq.q), n: MAX_IN };
+    }
     const n = iq.i.length, found = [];
-    if (n < 256) return null; // too short for a spectrum line to mean anything
     // |x|^2 and Δf have twice the bandwidth of x: at an I/Q rate just over the signal's width (a tight box) the line at the
     // symbol rate would fold back to rate - Rs, so work at twice the rate
     // a signal filling little of a wide box: its band alone (the noise around it would swamp |Δf| and |x|^2)
-    const band = signalBand(iq), iq2 = upsample2(narrowToSignal(iq, band));
+    if (isTone(iq)) return null;
+    // the band, when it holds most of what is in the box (another signal beside it: neither narrowed to nor bounded by it)
+    const found1 = signalBand(iq), band = found1 && found1.share >= 0.7 ? found1 : null;
+    const iq2 = upsample2(narrowToSignal(iq, band));
+    // a symbol rate is at most the signal's width (with room: a measured width runs short at low SNR), and at most the box's
+    // (without one given, 80 % of the rate: the window's rate is a little over its box's width). Never the rate itself: the
+    // interpolator leaves a trace of a line there.
+    const boxHz = iq.bandwidth > 0 ? Math.min(iq.bandwidth, 0.95 * iq.rate) : 0.8 * iq.rate;
+    const maxHz = Math.min(boxHz, band ? 1.5 * band.width + 2 * band.binHz : Infinity);
     for (const kind of ['env', 'fsk']) {
-      // a symbol rate is at most the signal's width (with room: a measured width runs short at low SNR). A tone's width is a
-      // bin or two, so nothing it shows (the noise's own edges in |x|^2) can pass for one.
-      const s = lineSpectrum(iq2, kind, { maxFft: 2 * maxFft, maxHz: Math.min(iq.rate, band ? 1.5 * band.width + 2 * band.binHz : Infinity) });
+      const s = lineSpectrum(iq2, kind, { maxFft: 2 * maxFft, maxHz });
       // at least 8 symbols in the window: fewer make a "line" out of the window's own length
       if (s.peak && s.peak.prominence >= minProminence && (n * s.peak.freq) / iq.rate >= 8 && ((!s.peak.fallback && s.peak.prominence >= 15) || repeats(iq2, kind, s.peak.freq, 2 * maxFft))) {
         found.push({ rate: s.peak.freq, kind, prominence: s.peak.prominence, fallback: !!s.peak.fallback });
@@ -256,7 +284,41 @@
     for (let gap = 0, j = top - 1; j >= 0 && gap <= 3; j--) { if (p[j] > 4 * floor) { lo = j; gap = 0; } else gap++; }
     for (let gap = 0, j = top + 1; j < N && gap <= 3; j++) { if (p[j] > 4 * floor) { hi = j; gap = 0; } else gap++; }
     const binHz = iq.rate / N;
-    return { centre: ((lo + hi) / 2 - N / 2) * binHz, width: (hi - lo + 1) * binHz, binHz };
+    // how much of what stands over the noise in the box lies in this band (another signal beside it: less)
+    let inBand = 0, all = 0;
+    for (let j = 0; j < N; j++) {
+      if (!inBox(j)) continue;
+      const e = Math.max(0, p[j] - floor);
+      all += e;
+      if (j >= lo && j <= hi) inBand += e;
+    }
+    return { centre: ((lo + hi) / 2 - N / 2) * binHz, width: (hi - lo + 1) * binHz, binHz, share: all > 0 ? inBand / all : 0 };
+  }
+
+  /** Whether x is an unmodulated carrier: one fine-resolution line (a hann spectrum of up to 65536 points) holding over 80 % of
+   *  the power that stands over the noise in the box. A tone has no symbol rate, but with noise beside it |x|^2 and Δf show
+   *  the noise band's edges, as far from the tone as the box's edges are. */
+  function isTone(iq) {
+    const n = iq.i.length, N = Math.min(65536, prevPow2(n));
+    if (N < 64) return false;
+    const re = new Float64Array(N), im = new Float64Array(N), w = hann(N), o = (n - N) >> 1;
+    for (let k = 0; k < N; k++) { re[k] = iq.i[o + k] * w[k]; im[k] = iq.q[o + k] * w[k]; }
+    fft(re, im);
+    const binHz = iq.rate / N, half = iq.bandwidth > 0 ? iq.bandwidth / 2 : iq.rate / 2;
+    const p = [], f = [];
+    for (let k = 0; k < N; k++) {
+      const hz = (k < N / 2 ? k : k - N) * binHz;
+      if (Math.abs(hz) <= half) { p.push(re[k] * re[k] + im[k] * im[k]); f.push(k); }
+    }
+    if (p.length < 32) return false;
+    // a periodogram's noise bins are exponential: their mean is the median / ln 2
+    const mu = Float64Array.from(p).sort()[p.length >> 1] / Math.LN2;
+    let top = 0, excess = 0;
+    for (let j = 0; j < p.length; j++) { excess += p[j] - mu; if (p[j] > p[top]) top = j; }
+    if (!(excess > 0.5 * mu * Math.sqrt(p.length) * 4)) return false; // nothing clearly over the noise
+    let line = 0;
+    for (let j = Math.max(0, top - 4); j <= Math.min(p.length - 1, top + 4); j++) line += p[j] - mu;
+    return line >= 0.8 * excess;
   }
 
   /** x kept to its band (signalBand), widened by a quarter and tapered, when that is under half the box (iq.bandwidth, else
