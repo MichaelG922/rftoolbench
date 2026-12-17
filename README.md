@@ -455,15 +455,21 @@ and score it.
   - For a SigMF recording you choose once where labels go:
     - **into its `.sigmf-meta` as annotations:** text is only inserted, so everything else in the file stays byte for byte as
       it was;
-    - **or a truth file beside it,** `<recording>.truth.json`. A truth file is a candidates file, so a script can write one
-      too.
+    - **or a truth file beside it:** `capture.truth.json` for `capture.sigmf-meta`, and the whole file name plus
+      `.truth.json` for others (`capture.cf32.truth.json`). A truth file is a candidates file, so a script can write one
+      too. A new one starts with the recording's SigMF annotation boxes, since scoring then reads the file instead.
+    - If a label can't be written, nothing is remembered and you're asked again next time. Boxes are cut to the
+      recording's time span and band.
   - Other recordings use the truth file.
   - Scoring reads the truth file if there is one, else the recording's SigMF annotations that are boxes (with a sample
     count and both frequency edges). Recordings from **Generate Test Signal** come with their truth this way.
 - **Score** (in the candidates panel) matches the candidates to the truth.
   - **Matching:** a candidate matches a truth box when they overlap by at least **IoU ≥** the threshold (default 0.5). IoU
     is the intersection over union of the two time-frequency boxes, and an overlap equal to the threshold matches.
-  - **One to one:** the best overlap is taken first, so each box counts once.
+  - **One to one:** the best overlap is taken first, so each box counts once. Boxes are told apart by position, so a
+    detector may repeat ids.
+  - **What is scored:** the candidates file as it is when you click Score (reloaded, in case the detector has rerun), and
+    all of it: the waterfall draws at most 20 000, and the summary says so when there are more.
   - **On the waterfall:** hits are drawn in green, false alarms in red, and missed truth boxes dashed in orange.
   - **The summary line:** hits, misses, false alarms, precision, recall, F1, and the rms start-time and centre-frequency
     errors of the hits.
@@ -472,7 +478,8 @@ and score it.
 - **In CI:**
   - Run `rftoolbench score capture.sigmf-meta --candidates detector_out.json [--truth truth.json] [--threshold 0.5]
     [--min-precision 0.9] [--min-recall 0.8]`.
-  - It prints the same JSON, and exits with 3 when the score is below a minimum.
+  - It prints the same JSON, and exits with 3 when the score is below a minimum. With no candidates, precision is
+    undefined (`null`), which meets only `--min-precision 0`; likewise recall with no truth.
 
 ## How it works
 

@@ -273,14 +273,24 @@ function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft 
 /** Scores a candidates file against the recording's ground truth (score.js). -> {result (JSON-ready), pass}. */
 function scoreRecording(d, o) {
   if (!o.candidates) throw new Error('score needs --candidates FILE (the detector output)');
-  const threshold = o.threshold === undefined ? 0.5 : Number(o.threshold);
-  const truth = o.truth ? { source: 'file', path: path.resolve(o.truth), boxes: candidates.load(path.resolve(o.truth)).candidates } : score.loadTruth(d);
+  // plain decimals only ("0x1", "1e", "" are refused rather than read as something else)
+  const fraction = (v, what) => {
+    if (!/^(\d+\.?\d*|\.\d+)$/.test(String(v)) || !(+v >= 0 && +v <= 1)) throw new Error(`${what}: a number from 0 to 1, got ${v}`);
+    return +v;
+  };
+  const threshold = o.threshold === undefined ? 0.5 : fraction(o.threshold, '--threshold');
+  if (!(threshold > 0)) throw new Error('--threshold: an overlap (IoU) above 0 and at most 1, got 0');
+  const truth = o.truth ? { source: 'file', path: path.resolve(o.truth), boxes: candidates.load(path.resolve(o.truth), { max: Infinity }).candidates } : score.loadTruth(d);
   if (!truth.boxes.length) throw new Error(`no ground truth: give --truth FILE, put ${path.basename(score.truthPath(d))} beside the recording, or annotate its SigMF`);
-  const det = candidates.load(path.resolve(o.candidates));
+  const det = candidates.load(path.resolve(o.candidates), { max: Infinity }); // every candidate (the viewer draws at most 20000)
   const result = score.score(truth.boxes, det.candidates, { threshold });
-  const limits = { precision: o.minPrecision === undefined ? null : Number(o.minPrecision), recall: o.minRecall === undefined ? null : Number(o.minRecall) };
-  for (const [k, v] of Object.entries(limits)) if (v !== null && !(v >= 0 && v <= 1)) throw new Error(`--min-${k}: 0 to 1, got ${o[k === 'precision' ? 'minPrecision' : 'minRecall']}`);
-  const fails = Object.entries(limits).filter(([k, v]) => v !== null && !(result[k] >= v)).map(([k, v]) => `${k} ${result[k] === null ? 'undefined' : result[k].toFixed(4)} < ${v}`);
+  const limits = {
+    precision: o.minPrecision === undefined ? null : fraction(o.minPrecision, '--min-precision'),
+    recall: o.minRecall === undefined ? null : fraction(o.minRecall, '--min-recall'),
+  };
+  // an undefined precision (no candidates) or recall (no truth) meets only a minimum of 0
+  const below = (x, v) => (x === null ? v > 0 : x < v - 1e-12);
+  const fails = Object.entries(limits).filter(([k, v]) => v !== null && below(result[k], v)).map(([k, v]) => `${k} ${result[k] === null ? 'undefined' : result[k].toFixed(4)} < ${v}`);
   return {
     result: {
       recording: path.basename(d.dataPath), candidates_file: path.resolve(o.candidates), truth_file: truth.path, truth_source: truth.source,

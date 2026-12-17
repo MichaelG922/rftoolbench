@@ -36,7 +36,7 @@ function normalise(e, i) {
  *  (entries without the four fields, or with a negative bandwidth), truncated, recording (path of the source recording, if the file names it; relative paths
  *  are taken from the file's folder), capture ({sample_rate_hz, center_frequency_hz} if given)}. Throws if the file holds no
  *  candidate list. */
-function load(file) {
+function load(file, { max = MAX_CANDIDATES } = {}) {
   let doc;
   try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
     if (e instanceof SyntaxError) throw new Error(`${path.basename(file)} is not valid JSON (${e.message})`);
@@ -55,7 +55,7 @@ function load(file) {
   const recording = named ? path.resolve(path.dirname(file), named) : null;
   const capture = !Array.isArray(doc) && doc.capture && typeof doc.capture === 'object' ? doc.capture : null;
   return {
-    path: file, candidates: candidates.slice(0, MAX_CANDIDATES), total: candidates.length, truncated: candidates.length > MAX_CANDIDATES,
+    path: file, candidates: candidates.slice(0, max), total: candidates.length, truncated: candidates.length > max,
     skipped, recording, capture,
   };
 }

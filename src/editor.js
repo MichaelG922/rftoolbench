@@ -634,20 +634,26 @@ class IqEditorProvider {
    *  .sigmf-meta (only text is inserted: the rest of the file stays as it was), or its truth file. The choice is asked once per
    *  recording; a recording with a truth file, or without SigMF metadata, always uses the file (which scoring reads first). */
   async addTruth(document, msg) {
-    const desc = document.desc, boxes = (msg.boxes || []).filter((b) => b && b.t1 > b.t0 && b.f1 > b.f0);
+    const desc = document.desc;
+    // boxes kept to the recording: its time span and band
+    const fc = desc.centerFreq || 0, dur = desc.sampleCount / desc.sampleRate, half = desc.sampleRate / 2;
+    const boxes = (msg.boxes || []).filter((b) => b && Number.isFinite(b.t0 + b.t1 + b.f0 + b.f1))
+      .map((b) => ({ ...b, t0: Math.max(0, b.t0), t1: Math.min(dur, b.t1), f0: Math.max(fc - half, b.f0), f1: Math.min(fc + half, b.f1) }))
+      .filter((b) => b.t1 > b.t0 && b.f1 > b.f0);
     if (!boxes.length) return;
     const file = score.truthPath(desc), key = `rftoolbench.truthDest:${desc.dataPath}`;
-    let dest = 'file';
+    // scoring reads a truth file before the annotations: a new one starts with them, so they still count
+    const annotated = score.annotationBoxes(desc);
+    let dest = 'file', remember = null;
     if (desc.metaPath && /\.sigmf-meta$/i.test(desc.metaPath) && !fs.existsSync(file)) {
       dest = this.context.workspaceState.get(key);
       if (!dest) {
         const pick = await vscode.window.showQuickPick([
           { label: `Into ${path.basename(desc.metaPath)}`, description: 'as SigMF annotations (only adds to the file)', dest: 'sigmf' },
-          { label: `Into ${path.basename(file)}`, description: 'a truth file beside it, leaving the recording as it is', dest: 'file' },
+          { label: `Into ${path.basename(file)}`, description: annotated.length ? `a truth file beside it; its ${annotated.length} SigMF annotation box${annotated.length === 1 ? ' is' : 'es are'} copied in first, as scoring then reads the file` : 'a truth file beside it, leaving the recording as it is', dest: 'file' },
         ], { title: 'Where should ground-truth labels go? (asked once for this recording)' });
         if (!pick) return;
-        dest = pick.dest;
-        await this.context.workspaceState.update(key, dest);
+        dest = remember = pick.dest;
       }
     }
     try {
@@ -656,10 +662,13 @@ class IqEditorProvider {
         if (document.watcher) document.watcher.mute(); // shown by the reload below
         this.reloadDocument(document);
       } else {
+        if (!fs.existsSync(file) && annotated.length) score.appendTruthFile(file, annotated, path.basename(desc.dataPath));
         score.appendTruthFile(file, boxes, path.basename(desc.dataPath));
         for (const s of document.sessions) s.postTruth();
       }
     } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: could not add the label: ${e.message}`); return; }
+    // the choice is kept once it has worked (a failed write asks again next time)
+    if (remember) await this.context.workspaceState.update(key, remember);
     vscode.window.setStatusBarMessage(`RF Toolbench: ${boxes.length === 1 ? 'label' : `${boxes.length} labels`} added to ${path.basename(dest === 'sigmf' ? desc.metaPath : file)}`, 4000);
   }
 

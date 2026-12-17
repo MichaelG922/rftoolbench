@@ -97,14 +97,21 @@ class ViewerSession {
     const fail = (error) => { this.lastScore = null; this.post({ type: 'scoreResult', error }); };
     if (!this.candidatesPath) return fail('load a candidates file (your detector\'s output) first');
     const desc = this.getDesc();
-    const truth = score.loadTruth(desc);
-    if (!truth.boxes.length) return fail(`no ground truth: label boxes with Add to truth (selection panel), or put ${path.basename(score.truthPath(desc))} beside the recording`);
-    const det = candidates.load(this.candidatesPath).candidates;
-    const result = score.score(truth.boxes, det, { threshold });
+    let truth, det;
+    try {
+      truth = score.loadTruth(desc);
+      if (!truth.boxes.length) return fail(`no ground truth: label boxes with Add to truth (selection panel), or put ${path.basename(score.truthPath(desc))} beside the recording`);
+      // the file as it is now (the detector may have rerun since it was loaded), all of it: shown again first, so what is
+      // coloured is what was scored (the view shows at most candidates.MAX_CANDIDATES)
+      det = candidates.load(this.candidatesPath, { max: Infinity });
+    } catch (e) { return fail(e.code === 'ENOENT' ? `${path.basename(e.path || '')} not found` : e.message); }
+    this.showCandidates(this.candidatesPath);
+    const result = score.score(truth.boxes, det.candidates, { threshold });
     this.lastScore = {
-      recording: path.basename(desc.dataPath), candidates_file: this.candidatesPath, truth_file: truth.path, truth_source: truth.source, ...result,
+      recording: path.basename(desc.dataPath), candidates_file: this.candidatesPath, truth_file: truth.path, truth_source: truth.source,
+      candidates_skipped: det.skipped, ...result,
     };
-    this.post({ type: 'scoreResult', result, truth: truth.boxes, truthSource: truth.source, truthName: path.basename(truth.path) });
+    this.post({ type: 'scoreResult', result, truth: truth.boxes, truthSource: truth.source, truthName: path.basename(truth.path), shown: Math.min(det.candidates.length, candidates.MAX_CANDIDATES) });
   }
 
   async handle(msg) {

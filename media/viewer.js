@@ -43,7 +43,7 @@
   // a candidates file shown over the recording (README: Candidates file format): items {id, f0, f1 (absolute Hz), t0, t1, label?, records?}
   const cands = { items: [], selected: null, show: true, ids: true, filter: '', name: '' };
   // ground truth: the truth file's boxes (SigMF annotations show as annotations), and the last score ({result, truth, byCand:
-  // id -> 'hit' | 'false', byTruth: id -> 'hit' | 'miss'}), cleared when the candidates or the truth change
+  // candidate index -> 'hit' | 'false', byTruth: truth index -> 'hit' | 'miss'}), cleared when the candidates or the truth change
   let truth = { boxes: [], name: null }, scored = null;
   const SCORE_COLOUR = { hit: '#3ddc84', false: '#ff5c5c', miss: '#ffa53d' };
   const CAND = '#4dd8ff';
@@ -1494,11 +1494,12 @@
     if (!cands.show || !cands.items.length) return;
     c.lineWidth = 1.25 * dpr;
     c.textBaseline = 'top'; c.textAlign = 'left';
-    for (const k of cands.items) {
+    for (let n = 0; n < cands.items.length; n++) {
+      const k = cands.items[n];
       if (!candVisible(k)) continue;
       const b = candBox(k, w, h, dpr);
       if (!b) continue;
-      const on = k === cands.selected, st = scored && scored.byCand.get(k.id);
+      const on = k === cands.selected, st = scored && scored.byCand.get(n);
       c.strokeStyle = on ? '#ffd166' : st ? SCORE_COLOUR[st] : CAND;
       c.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
       if (cands.ids && (b.x1 - b.x0 > 30 * dpr || on) && b.y1 - b.y0 > 12 * dpr) {
@@ -1513,10 +1514,10 @@
     if (!boxes.length) return;
     c.lineWidth = 1.25 * dpr; c.setLineDash([4 * dpr, 3 * dpr]);
     c.textBaseline = 'bottom'; c.textAlign = 'left';
-    for (const k of boxes) {
-      const b = candBox(k, w, h, dpr);
+    for (let n = 0; n < boxes.length; n++) {
+      const k = boxes[n], b = candBox(k, w, h, dpr);
       if (!b) continue;
-      const st = scored && scored.byTruth.get(k.id);
+      const st = scored && scored.byTruth.get(n);
       const colour = st ? SCORE_COLOUR[st] : 'rgba(77, 216, 255, 0.85)';
       c.strokeStyle = colour;
       c.strokeRect(b.x0 - 2 * dpr, b.y0 - 2 * dpr, b.x1 - b.x0 + 4 * dpr, b.y1 - b.y0 + 4 * dpr);
@@ -1540,8 +1541,9 @@
     const r = msg.result, pct = (x) => (x === null ? '–' : `${(100 * x).toFixed(1)} %`);
     scored = {
       result: r, truth: msg.truth,
-      byCand: new Map([...r.matches.map((m) => [m.detection, 'hit']), ...r.false.map((id) => [id, 'false'])]),
-      byTruth: new Map([...r.matches.map((m) => [m.truth, 'hit']), ...r.missed.map((id) => [id, 'miss'])]),
+      // by position, not id: a detector may repeat ids
+      byCand: new Map([...r.matches.map((m) => [m.detection_index, 'hit']), ...r.false_index.map((j) => [j, 'false'])]),
+      byTruth: new Map([...r.matches.map((m) => [m.truth_index, 'hit']), ...r.missed_index.map((i) => [i, 'miss'])]),
     };
     const el = $('candscoreline');
     el.innerHTML = '';
@@ -1551,6 +1553,7 @@
     span(`${r.misses} missed`, 'miss'); span(' · ');
     span(`${r.false_alarms} false alarm${r.false_alarms === 1 ? '' : 's'}`, 'fa');
     span(` · precision ${pct(r.precision)} · recall ${pct(r.recall)} · F1 ${r.f1 === null ? '–' : r.f1.toFixed(3)}`);
+    if (msg.shown < r.detections) span(` · all ${r.detections.toLocaleString()} candidates scored, the first ${msg.shown.toLocaleString()} drawn`, 'fa');
     if (r.errors.start_s) span(` · start error rms ${fmtTime(r.errors.start_s.rms)}, centre error rms ${fmtHz(r.errors.centre_hz.rms)}`);
     el.hidden = false;
     $('candsavescore').disabled = false;

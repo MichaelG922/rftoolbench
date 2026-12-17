@@ -27,13 +27,17 @@ test('iou of constructed boxes', () => {
   assert.strictEqual(score.iou(box('a', 0, 1, 100e6, 100.1e6), box('b', 0, 1, 100e6, 100.1e6)), 1);
 });
 
-test('the threshold is followed exactly: an overlap equal to it matches, just under it does not', () => {
+test('the threshold is followed: an overlap equal to it matches (within float rounding), one under it does not', () => {
   const truth = [box('T', 0, 2, 0, 1)], half = [box('D', 0, 1, 0, 1)]; // IoU exactly 0.5
   let r = score.score(truth, half, { threshold: 0.5 });
   assert.deepStrictEqual([r.hits, r.misses, r.false_alarms], [1, 0, 0]);
-  r = score.score(truth, half, { threshold: 0.5 + Number.EPSILON });
+  r = score.score(truth, half, { threshold: 0.5 + 1e-6 });
   assert.deepStrictEqual([r.hits, r.misses, r.false_alarms, r.missed, r.false], [0, 1, 1, ['T'], ['D']]);
   totals(r);
+  // float rounding does not decide it: boxes whose overlap is 0.3 on paper, computed a hair under it, match at 0.3
+  const t3 = box('T', 0.1, 0.1 + (0.1 * 6 - 0.1) / 0.3, 0, 1), d3 = box('D', 0.1, 0.1 * 6, 0, 1);
+  assert.ok(score.iou(t3, d3) < 0.3, 'the example computes under 0.3');
+  assert.strictEqual(score.score([t3], [d3], { threshold: 0.3 }).hits, 1);
   // a third: matches at 1/3, not at 0.34
   const third = [box('D', 1, 3, 0, 1)];
   assert.strictEqual(score.score(truth, third, { threshold: 1 / 3 }).hits, 1);
@@ -285,6 +289,126 @@ test('CLI: rftoolbench score prints the score; minimums give exit code 3', () =>
   j = JSON.parse(run('score', meta, '--candidates', cand, '--truth', tf).stdout);
   assert.deepStrictEqual([j.hits, j.truth, j.matches[0].detection], [1, 1, 'c3']);
   assert.match(run('score', meta).stderr, /needs --candidates/);
-  assert.match(run('score', meta, '--candidates', cand, '--min-recall', '2').stderr, /--min-recall: 0 to 1/);
+  assert.match(run('score', meta, '--candidates', cand, '--min-recall', '2').stderr, /--min-recall: a number from 0 to 1/);
+  assert.match(run('score', meta, '--candidates', cand, '--threshold', '0x1').stderr, /--threshold: a number from 0 to 1, got 0x1/);
+  assert.match(run('score', meta, '--candidates', cand, '--min-precision', '1e').stderr, /--min-precision: a number from 0 to 1/);
+  // no candidates: precision undefined, which meets a minimum of 0 only
+  const none = path.join(dir, 'none.json');
+  fs.writeFileSync(none, '{"candidates": []}');
+  assert.strictEqual(run('score', meta, '--candidates', none, '--min-precision', '0').status, 0);
+  r = run('score', meta, '--candidates', none, '--min-precision', '0.1');
+  assert.strictEqual(r.status, 3);
+  assert.match(r.stderr, /precision undefined < 0\.1/);
   assert.match(run('score', meta, '--candidates', cand, '--threshold', '0').stderr, /above 0 and at most 1/);
+});
+
+test('scoring follows the file as it is now, all of it, by position (ids may repeat); a bad truth file clears the last score', async (t) => {
+  const { ViewerSession } = require('../src/session');
+  const { Pool } = require('../src/dsp/pool');
+  const candidates = require('../src/candidates');
+  const { meta, cand, dir } = scene();
+  const pool = new Pool(1), posted = [];
+  const desc = describe(meta);
+  const s = new ViewerSession(pool, () => desc, (m) => posted.push(m), { fileName: 'det', maxFft: () => 65536, settings: () => ({}), handlers: {} });
+  t.after(() => { s.dispose(); pool.dispose(); });
+  s.showCandidates(cand);
+  // the detector reran: c1 now repeated as two entries with the same id, one a hit and one not
+  fs.writeFileSync(cand, JSON.stringify({ candidates: [
+    { id: 'x', frequency_hz: 100e6 + 500, bandwidth_hz: 1000, start_time_s: 0.1, end_time_s: 0.3 },
+    { id: 'x', frequency_hz: 100e6 + 3000, bandwidth_hz: 500, start_time_s: 1.5, end_time_s: 1.6 },
+  ] }));
+  posted.length = 0;
+  await s.handle({ type: 'score', threshold: 0.5 });
+  const [shown, r] = posted;
+  assert.strictEqual(shown.type, 'candidates', 'the list is shown again before the result');
+  assert.deepStrictEqual(shown.candidates.map((c) => c.id), ['x', 'x']);
+  assert.deepStrictEqual([r.result.hits, r.result.false_alarms], [1, 1]);
+  assert.deepStrictEqual(r.result.matches.map((m) => m.detection_index), [0]);
+  assert.deepStrictEqual(r.result.false_index, [1]);
+  assert.deepStrictEqual(r.result.missed_index, [1, 2]);
+  // more candidates than the view draws: all scored
+  const many = Array.from({ length: candidates.MAX_CANDIDATES + 5 }, (_, k) => ({ id: `m${k}`, frequency_hz: 100e6 - 4000, bandwidth_hz: 10, start_time_s: 1.8, end_time_s: 1.81 }));
+  many.push({ id: 'hit', frequency_hz: 100e6 + 500, bandwidth_hz: 1000, start_time_s: 0.5, end_time_s: 0.7 });
+  fs.writeFileSync(cand, JSON.stringify(many));
+  posted.length = 0;
+  await s.handle({ type: 'score', threshold: 0.5 });
+  const big = posted.find((m) => m.type === 'scoreResult');
+  assert.deepStrictEqual([big.result.detections, big.result.hits, big.shown], [candidates.MAX_CANDIDATES + 6, 1, candidates.MAX_CANDIDATES]);
+  assert.ok(s.lastScore);
+  // a broken truth file: an error, and nothing left to save
+  fs.writeFileSync(score.truthPath(desc), '{ not json');
+  await s.handle({ type: 'score', threshold: 0.5 });
+  assert.match(posted.pop().error, /not valid JSON/);
+  assert.strictEqual(s.lastScore, null);
+});
+
+test('Add to truth: a new truth file starts with the annotations; a failed write is not remembered; boxes kept to the recording', async (t) => {
+  const stubs = require('./vscode-stub');
+  const stub = stubs.create(), uninstall = stubs.install(stub);
+  for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k];
+  const { IqEditorProvider } = require('../src/editor');
+  const { Pool } = require('../src/dsp/pool');
+  const { describe: describe2 } = require('../src/iq/formats');
+  const pool = new Pool(1), state = stubs.memento();
+  const provider = new IqEditorProvider({ workspaceState: state, globalState: stubs.memento(), extensionUri: stub.vscode.Uri.file('/ext') }, pool);
+  t.after(() => { pool.dispose(); uninstall(); });
+  const open = (meta) => {
+    const document = { uri: stub.vscode.Uri.file(meta), desc: describe2(meta), sessions: new Set() };
+    const panel = stub.vscode.window.createWebviewPanel('rftoolbench.iqViewer', 'x');
+    panel.active = true; panel.onDidChangeViewState = () => ({ dispose() {} });
+    provider.showViewer(document, panel);
+    t.after(() => panel.dispose());
+    return { document, panel };
+  };
+  // the truth file chosen for an annotated recording: its three annotations come first
+  let { meta } = scene();
+  let { panel } = open(meta);
+  stub.answers.quickPick.push((items) => { assert.match(items[1].description, /3 SigMF annotation boxes are copied in first/); return items[1]; });
+  // a box running past the end and below the band: cut to the recording (2 s, 100 MHz +- 5 kHz)
+  await panel.receive({ type: 'addTruth', boxes: [box('', 1.9, 2.5, 100e6 - 9000, 100e6 - 4000)] });
+  assert.deepStrictEqual(stub.log.error, []);
+  const file = JSON.parse(fs.readFileSync(meta.replace('.sigmf-meta', '.truth.json'), 'utf8')).candidates;
+  assert.deepStrictEqual(file.map((c) => c.id), ['t1', 't2', 't3', 't4']);
+  const added = file[3];
+  assert.strictEqual(added.end_time_s, 2);
+  assert.strictEqual(added.frequency_hz - added.bandwidth_hz / 2, 100e6 - 5000);
+  // SigMF chosen, but the write fails: the error shown, and the question asked again next time
+  ({ meta } = scene());
+  ({ panel } = open(meta));
+  fs.chmodSync(meta, 0o444);
+  t.after(() => fs.chmodSync(meta, 0o644));
+  stub.answers.quickPick.push((items) => items[0]);
+  const asked = stub.log.quickPick.length;
+  await panel.receive({ type: 'addTruth', boxes: [box('', 0.1, 0.2, 100e6, 100.001e6)] });
+  assert.match(stub.log.error.pop(), /could not add the label/);
+  fs.chmodSync(meta, 0o644);
+  stub.answers.quickPick.push((items) => items[0]);
+  await panel.receive({ type: 'addTruth', boxes: [box('', 0.1, 0.2, 100e6, 100.001e6)] });
+  assert.strictEqual(stub.log.quickPick.length, asked + 2, 'asked again');
+  assert.strictEqual(JSON.parse(fs.readFileSync(meta, 'utf8')).annotations.length, 4);
+});
+
+test('appendAnnotations: CRLF kept; a value "annotations" does not move the indent; layouts it cannot add to safely are refused', () => {
+  const dir = tmpdir(), f = path.join(dir, 'x.sigmf-meta');
+  const add = (text) => { fs.writeFileSync(f, text); score.appendAnnotations(f, [box('', 0, 1, 10, 20)], { sampleRate: 100 }); return fs.readFileSync(f, 'utf8'); };
+  // Windows line endings
+  const crlf = '{\r\n  "global": {},\r\n  "annotations": [\r\n    {"core:sample_start": 0}\r\n  ]\r\n}\r\n';
+  let out = add(crlf);
+  assert.ok(!/[^\r]\n/.test(out), 'no bare LF');
+  assert.ok(out.startsWith(crlf.slice(0, crlf.indexOf('\r\n  ]'))));
+  assert.strictEqual(JSON.parse(out).annotations.length, 2);
+  // an annotation whose label is "annotations", indented differently from the key
+  const odd = '{\n  "annotations": [\n    {\n          "core:label": "annotations"\n    }\n  ]\n}\n';
+  out = add(odd);
+  assert.ok(/\n    \{\n      "core:sample_start": 0,/.test(out), out);
+  // refused: a non-list, a repeated key, an escaped key (JSON reads them otherwise than the text looks)
+  for (const [text, re] of [
+    ['{"annotations": {"a": 1}}', /not a list/],
+    ['{"annotations": [], "global": {}, "annotations": [{"x": 1}]}', /could not add to its annotations safely/],
+    ['{"annot\\u0061tions": [{"x": 1}]}', /could not add to its annotations safely/],
+  ]) {
+    fs.writeFileSync(f, text);
+    assert.throws(() => score.appendAnnotations(f, [box('', 0, 1, 10, 20)], { sampleRate: 100 }), re, text);
+    assert.strictEqual(fs.readFileSync(f, 'utf8'), text, 'left as it was');
+  }
 });

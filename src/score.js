@@ -23,8 +23,9 @@ const stats = (xs) => {
 };
 
 /** truth, detections: [{id, t0, t1, f0, f1}]. -> {threshold, truth, detections, hits, misses, false_alarms, precision, recall,
- *  f1, matches: [{truth, detection, iou, start_error_s, end_error_s, centre_error_hz, bandwidth_error_hz}] (detection minus
- *  truth), missed: [truth ids], false: [detection ids], errors: {start_s, end_s, centre_hz, bandwidth_hz: {mean, rms, max_abs}}}. */
+ *  f1, matches: [{truth, detection (ids), truth_index, detection_index, iou, start_error_s, end_error_s, centre_error_hz,
+ *  bandwidth_error_hz}] (detection minus truth), missed / false: [ids], missed_index / false_index: [indices] (ids need not be
+ *  unique: a detector may repeat them), errors: {start_s, end_s, centre_hz, bandwidth_hz: {mean, rms, max_abs}}}. */
 function score(truth, detections, { threshold = 0.5 } = {}) {
   if (!(threshold > 0 && threshold <= 1)) throw new Error(`threshold: an overlap (IoU) above 0 and at most 1, got ${threshold}`);
   const pairs = [];
@@ -35,7 +36,7 @@ function score(truth, detections, { threshold = 0.5 } = {}) {
       const d = detections[j];
       if (d.t0 >= t.t1) break;
       const v = iou(t, d);
-      if (v >= threshold) pairs.push({ i, j, v });
+      if (v >= threshold - 1e-9) pairs.push({ i, j, v }); // an overlap of exactly 1/3 at 1/3 matches, rounding or not
     }
   });
   pairs.sort((a, b) => b.v - a.v || a.i - b.i || a.j - b.j);
@@ -45,17 +46,18 @@ function score(truth, detections, { threshold = 0.5 } = {}) {
     tUsed[p.i] = dUsed[p.j] = true;
     const t = truth[p.i], d = detections[p.j];
     matches.push({
-      truth: t.id, detection: d.id, iou: p.v, start_error_s: d.t0 - t.t0, end_error_s: d.t1 - t.t1,
+      truth: t.id, detection: d.id, truth_index: p.i, detection_index: p.j, iou: p.v, start_error_s: d.t0 - t.t0, end_error_s: d.t1 - t.t1,
       centre_error_hz: (d.f0 + d.f1) / 2 - (t.f0 + t.f1) / 2, bandwidth_error_hz: (d.f1 - d.f0) - (t.f1 - t.f0),
     });
   }
   const hits = matches.length;
-  const missed = truth.filter((_, i) => !tUsed[i]).map((t) => t.id), falses = detections.filter((_, j) => !dUsed[j]).map((d) => d.id);
+  const missedAt = truth.map((_, i) => i).filter((i) => !tUsed[i]), falseAt = detections.map((_, j) => j).filter((j) => !dUsed[j]);
+  const missed = missedAt.map((i) => truth[i].id), falses = falseAt.map((j) => detections[j].id);
   const precision = detections.length ? hits / detections.length : null, recall = truth.length ? hits / truth.length : null;
   return {
     threshold, truth: truth.length, detections: detections.length, hits, misses: missed.length, false_alarms: falses.length,
     precision, recall, f1: precision && recall ? (2 * precision * recall) / (precision + recall) : precision === null || recall === null ? null : 0,
-    matches, missed, false: falses,
+    matches, missed, false: falses, missed_index: missedAt, false_index: falseAt,
     errors: {
       start_s: stats(matches.map((m) => m.start_error_s)), end_s: stats(matches.map((m) => m.end_error_s)),
       centre_hz: stats(matches.map((m) => m.centre_error_hz)), bandwidth_hz: stats(matches.map((m) => m.bandwidth_error_hz)),
@@ -86,7 +88,7 @@ function annotationBoxes(desc) {
 /** The recording's truth: its truth file if there is one, else its SigMF annotations. -> {source ('file' | 'annotations' |
  *  null), path, boxes}. */
 function loadTruth(desc, file = truthPath(desc)) {
-  if (fs.existsSync(file)) return { source: 'file', path: file, boxes: candidates.load(file).candidates };
+  if (fs.existsSync(file)) return { source: 'file', path: file, boxes: candidates.load(file, { max: Infinity }).candidates };
   const boxes = annotationBoxes(desc);
   return { source: boxes.length ? 'annotations' : null, path: boxes.length ? desc.metaPath : null, boxes };
 }
@@ -116,25 +118,25 @@ function appendTruthFile(file, boxes, recordingName) {
  *  where the top-level object closes when there is none. A small scanner (strings, escapes, nesting), so the file is changed
  *  only by what is inserted. */
 function locateAnnotations(text) {
-  let depth = 0, i = 0, key = null, lastKey = null, arrayDepth = -1, arrayHasItems = false, rootClose = -1, inString = false, strStart = 0;
+  let depth = 0, i = 0, key = null, keyAt = -1, lastKey = null, lastKeyAt = -1, annKeyAt = -1, arrayDepth = -1, arrayHasItems = false, rootClose = -1, inString = false, strStart = 0;
   for (; i < text.length; i++) {
     const ch = text[i];
     if (inString) {
       if (ch === '\\') i++;
-      else if (ch === '"') { inString = false; key = text.slice(strStart, i); }
+      else if (ch === '"') { inString = false; key = text.slice(strStart, i); keyAt = strStart - 1; }
       continue;
     }
     // anything but white space and its own ']' inside the annotations array is an item
     if (arrayDepth === 2 && depth >= 2 && !/\s/.test(ch) && !(depth === 2 && ch === ']')) arrayHasItems = true;
     if (ch === '"') { inString = true; strStart = i + 1; continue; }
-    if (ch === ':') { if (depth === 1) lastKey = key; continue; }
+    if (ch === ':') { if (depth === 1) { lastKey = key; lastKeyAt = keyAt; } continue; }
     if (ch === '{' || ch === '[') {
       depth++;
-      if (ch === '[' && depth === 2 && lastKey === 'annotations') { arrayDepth = 2; arrayHasItems = false; }
+      if (ch === '[' && depth === 2 && lastKey === 'annotations') { arrayDepth = 2; arrayHasItems = false; annKeyAt = lastKeyAt; }
       continue;
     }
     if (ch === '}' || ch === ']') {
-      if (depth === 2 && arrayDepth === 2 && ch === ']') return { at: i, kind: 'array', empty: !arrayHasItems };
+      if (depth === 2 && arrayDepth === 2 && ch === ']') return { at: i, kind: 'array', empty: !arrayHasItems, keyAt: annKeyAt };
       depth--;
       if (depth === 0) { rootClose = i; break; }
       continue;
@@ -156,7 +158,10 @@ function split(text, at) {
  *  stays byte for byte. -> the annotations written. */
 function appendAnnotations(metaPath, boxes, { sampleRate, comment = 'ground truth (RF Toolbench)' }) {
   const text = fs.readFileSync(metaPath, 'utf8');
-  JSON.parse(text); // refuse to edit what is not JSON
+  const before = JSON.parse(text); // refuse to edit what is not JSON
+  if (!before || typeof before !== 'object' || Array.isArray(before)) throw new Error(`${path.basename(metaPath)} is not a SigMF object`);
+  if (before.annotations !== undefined && !Array.isArray(before.annotations)) throw new Error(`${path.basename(metaPath)}: its "annotations" is not a list`);
+  const had = (before.annotations || []).length;
   const anns = boxes.map((b) => {
     const start = Math.max(0, Math.round(b.t0 * sampleRate)), end = Math.round(b.t1 * sampleRate);
     return {
@@ -166,22 +171,31 @@ function appendAnnotations(metaPath, boxes, { sampleRate, comment = 'ground trut
   });
   const loc = locateAnnotations(text);
   const indentOf = (k) => ' '.repeat(k);
-  const item = (a, pad) => JSON.stringify(a, null, 2).split('\n').map((l) => pad + l).join('\n');
+  // the file's own line ending (Windows files keep CRLF)
+  const NL = /\r\n/.test(text) ? '\r\n' : '\n';
+  const item = (a, pad) => JSON.stringify(a, null, 2).split('\n').map((l) => pad + l).join(NL);
   let out;
   if (loc.kind === 'array') {
     // match the file's indentation: of the line holding "annotations", plus two
-    const lineStart = text.lastIndexOf('\n', text.lastIndexOf('"annotations"', loc.at)) + 1;
-    const base = /^\s*/.exec(text.slice(lineStart))[0].length;
-    const body = anns.map((a) => item(a, indentOf(base + 2))).join(',\n');
-    const [before, after] = split(text, loc.at);
+    const lineStart = text.lastIndexOf('\n', loc.keyAt) + 1;
+    const base = /^[ \t]*/.exec(text.slice(lineStart))[0].length;
+    const body = anns.map((a) => item(a, indentOf(base + 2))).join(`,${NL}`);
+    const [head, tail] = split(text, loc.at);
     // an empty "[]" on one line opens up; otherwise the new items go after the last, before the white space that closed it
-    out = `${before}${loc.empty ? '' : ','}\n${body}${loc.empty && !/\n/.test(text.slice(before.length, loc.at)) ? `\n${indentOf(base)}` : ''}${after}`;
+    out = `${head}${loc.empty ? '' : ','}${NL}${body}${loc.empty && !/\n/.test(text.slice(head.length, loc.at)) ? `${NL}${indentOf(base)}` : ''}${tail}`;
   } else {
-    const [before, after] = split(text, loc.at);
-    const empty = /\{$/.test(before);
-    out = `${before}${empty ? '' : ','}\n  "annotations": [\n${anns.map((a) => item(a, '    ')).join(',\n')}\n  ]${/\n/.test(after.slice(0, after.indexOf('}'))) ? '' : '\n'}${after}`;
+    const [head, tail] = split(text, loc.at);
+    const empty = /\{$/.test(head);
+    out = `${head}${empty ? '' : ','}${NL}  "annotations": [${NL}${anns.map((a) => item(a, '    ')).join(`,${NL}`)}${NL}  ]${/\n/.test(tail.slice(0, tail.indexOf('}'))) ? '' : NL}${tail}`;
   }
-  JSON.parse(out); // never write a broken file
+  // never write a broken file, nor one that does not read back as the old annotations plus the new (an escaped or repeated
+  // "annotations" key, where JSON's last-key-wins would hide what was inserted)
+  const after = JSON.parse(out);
+  const list = after && after.annotations;
+  if (!Array.isArray(list) || list.length !== had + anns.length || JSON.stringify(list.slice(had)) !== JSON.stringify(anns)
+    || JSON.stringify(list.slice(0, had)) !== JSON.stringify(before.annotations || [])) {
+    throw new Error(`${path.basename(metaPath)}: could not add to its annotations safely (an unusual layout); use a truth file instead`);
+  }
   fs.writeFileSync(metaPath, out);
   return anns;
 }
