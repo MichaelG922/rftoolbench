@@ -133,10 +133,23 @@ test('a raw file with its metadata given on the command line; errors are clear a
     [['measure', raw, '--no-time-domain=1'], /takes no value/, 2],
     [['measure', raw, '--out', 'x.png'], /--out is for render, not measure/, 2],
     [['render', raw, '--focus', '0.1'], /--focus is for measure, not render/, 2],
+    // from the second review
+    [['measure', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--time', '0.1:0.1001'], /Time \/ IQ needs at least 64/, 1],
+    [['measure', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--focus', '0.1', '--no-time-domain'], /--focus places the Time \/ IQ window/, 1],
+    [['measure', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--member', 'x'], /--member is for \.npz files/, 1],
+    [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--kind', 'spectrum', '--colormap', 'bogus'], /--colormap: one of/, 1],
+    [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--fft', '32'], /from 64/, 1],
+    [['measure', raw, '--bogus', '-h'], /^$/, 0],
   ]) {
     r = run(...args);
     assert.strictEqual(r.status, code, `${args.join(' ')}: ${r.stderr}`);
     assert.ok(re.test(r.stderr), `${args.join(' ')}: ${r.stderr}`);
+  }
+  // micro as u, the micro sign or Greek mu
+  for (const mu of ['us', '\u00b5s', '\u03bcs']) {
+    r = run('measure', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--time', `100000${mu}:300000${mu}`, '--no-time-domain');
+    assert.strictEqual(r.status, 0, `${mu}: ${r.stderr}`);
+    assert.ok(Math.abs(JSON.parse(r.stdout).box.start_s - 0.1) < 1e-9, mu);
   }
   // --help: the usage on stdout, success
   r = run('--help');

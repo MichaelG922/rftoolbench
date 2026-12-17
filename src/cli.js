@@ -45,9 +45,12 @@ const num = (v, what) => {
 };
 /** A time in seconds: "1.5", "1.5s", "250ms", "40us" / "40µs". ("m" alone would be mega for a frequency: refused.) */
 const seconds = (v, what) => {
-  const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(s|ms|us|µs)?\s*$/i.exec(String(v));
+  // micro: u, the micro sign (U+00B5) or Greek mu (U+03BC)
+  const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(s|ms|[uµμ]s)?\s*$/i.exec(String(v));
   if (!m) throw new Error(`${what}: not a time (seconds, or with s / ms / us): ${v}`);
-  return +m[1] * { s: 1, ms: 1e-3, us: 1e-6, 'µs': 1e-6 }[(m[2] || 's').toLowerCase()];
+  const unit = (m[2] || 's').toLowerCase(), x = +m[1] * (unit === 's' ? 1 : unit === 'ms' ? 1e-3 : 1e-6);
+  if (!Number.isFinite(x)) throw new Error(`${what}: not a time: ${v}`);
+  return x;
 };
 const pair = (v, what, parse = num) => {
   const m = /^(.+?):(.+)$/.exec(String(v));
@@ -63,7 +66,7 @@ const pixels = (v, what) => {
 const fftSize = (v) => {
   if (v === undefined || v === 'auto') return 'auto';
   const m = /^(\d+)(k?)$/i.exec(String(v)), n = m ? +m[1] * (m[2] ? 1024 : 1) : NaN;
-  if (!(n >= 16 && n <= 262144 && (n & (n - 1)) === 0)) throw new Error(`--fft: auto, or a power of two from 16 to 262144 (k = 1024: 64k): ${v}`);
+  if (!(n >= 64 && n <= 262144 && (n & (n - 1)) === 0)) throw new Error(`--fft: auto, or a power of two from 64 to 262144 (k = 1024: 64k): ${v}`);
   return n;
 };
 
@@ -117,7 +120,8 @@ function openRecording(o) {
   }
   if (o.centerFreq !== undefined) { d.centerFreq = num(o.centerFreq, '--center'); d.sources.centerFreq = 'command line'; }
   // describe() shows an unknown centre as 0 Hz (baseband) with no source for it: here it is unknown
-  d.centreKnown = !!d.sources.centerFreq;
+  d.centreKnown = !!d.sources.centerFreq && typeof d.centerFreq === 'number' && Number.isFinite(d.centerFreq);
+  if (d.sources.centerFreq && !d.centreKnown) d.centerFreq = 0; // a centre that is not a number (a string in the meta): unknown
   d.missing = [!d.datatype && 'datatype', !(d.sampleRate > 0) && 'sampleRate'].filter(Boolean);
   if (d.missing.length) throw new Error(`${path.basename(file)}: unknown ${d.missing.join(' and ')} (give --${d.missing.map((m) => (m === 'sampleRate' ? 'sample-rate' : m)).join(' / --')})`);
   if (!d.sampleCount) throw new Error(`${path.basename(file)} holds no samples`);
@@ -166,6 +170,8 @@ function measure(d, box, { window = 'hann', timeDomain: withTd = true } = {}) {
     if (withTd) {
       const { SignalMath: S } = webviewMaths();
       // the I/Q window: around --focus (as the viewer's playhead, when inside the box), else the box's strongest stretch
+      const samples = Math.round((area.t1 - area.t0) * d.sampleRate);
+      if (samples < 64) throw new Error(`the box is ${samples} sample${samples === 1 ? '' : 's'} long: Time / IQ needs at least 64 (a longer --time, or --no-time-domain)`);
       const r = timeDomain(reader, view, { ...area, focus: focus ?? null, window });
       const iq = { ...r.iq };
       const sym = S.estimateSymbolRate(iq), cc = S.ccdf(iq);
@@ -216,7 +222,7 @@ function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft 
   if (!(Number.isInteger(width) && width >= 16 && width <= 8192 && Number.isInteger(height) && height >= 16 && height <= 8192)) throw new Error('--width / --height: 16 to 8192 pixels');
   if (!WINDOWS.includes(window)) throw new Error(`--window: one of ${WINDOWS.join(', ')}`);
   const { Colormaps } = webviewMaths();
-  if (kind === 'spectrogram' && !Colormaps.names.includes(colormap)) throw new Error(`--colormap: one of ${Colormaps.names.join(', ')}`);
+  if (!Colormaps.names.includes(colormap)) throw new Error(`--colormap: one of ${Colormaps.names.join(', ')}`);
   if (range && !(range[1] > range[0])) throw new Error('--range: LO:HI with HI above LO (dBFS)');
   const view = formats.workerView(d), reader = new SampleReader(view);
   try {
@@ -266,6 +272,7 @@ const USAGE = `usage:
 
 /** -> exit code. `io`: {stdout, stderr} writers (tests). */
 function main(argv, io = { stdout: (s) => process.stdout.write(s), stderr: (s) => process.stderr.write(s) }) {
+  if (argv.includes('--help') || argv.includes('-h')) { io.stdout(`${USAGE}\n`); return 0; }
   let o;
   try { o = parseArgs(argv); } catch (e) { io.stderr(`${e.message}\n${USAGE}\n`); return 2; }
   if (o.help) { io.stdout(`${USAGE}\n`); return 0; }
@@ -279,7 +286,13 @@ function main(argv, io = { stdout: (s) => process.stdout.write(s), stderr: (s) =
   }
   try {
     const d = openRecording(o), box = boxOf(o, d);
-    for (const n of d.notes || []) io.stderr(`note: ${n}\n`);
+    for (const n of d.notes || []) {
+      // an .npz with several arrays: the viewer's advice does not apply here
+      if (/ arrays in .*: showing /.test(n)) { if (!o.member) io.stderr(`note: ${n.replace(/ \(close the tab.*\)$/, '')} (give --member NAME for another)\n`); continue; }
+      io.stderr(`note: ${n}\n`);
+    }
+    if (o.member && d.format !== 'NumPy .npz') throw new Error('--member is for .npz files');
+    if (o.focus !== undefined && o.noTimeDomain) throw new Error('--focus places the Time / IQ window, which --no-time-domain leaves out');
     if (cmd === 'measure') {
       io.stdout(`${JSON.stringify(measure(d, box, { window: o.window || 'hann', timeDomain: !o.noTimeDomain }), null, 2)}\n`);
       return 0;

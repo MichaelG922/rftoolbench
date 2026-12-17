@@ -430,7 +430,7 @@ rftoolbench measure raw.bin --datatype ci16_le --sample-rate 2.4M --center 100M
   `500k`). `--opt=value` works as well as `--opt value`; `--help` prints the usage.
 - **`render`** writes a PNG and prints its details (range, FFT size) as JSON.
   - **What:** a spectrogram (time downward, as in the viewer) or the box's average spectrum (`--kind spectrum`).
-  - **Options:** `--width` / `--height` (pixels), `--fft auto|N` (a power of two; `64k` = 65536), `--window`, `--colormap`,
+  - **Options:** `--width` / `--height` (pixels), `--fft auto|N` (a power of two from 64; `64k` = 65536), `--window`, `--colormap`,
     `--range LO:HI` (dBFS; automatic by default).
   - **Output:** `--out`, or beside the recording, named for it (and for the `.npz` array drawn), its size and kind.
   - **Deterministic:** the same input and options give the same bytes.
