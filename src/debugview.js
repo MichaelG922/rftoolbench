@@ -7,6 +7,7 @@
 // so nothing in it (quotes, comments, new lines) can break the expression around it. The helper writes the files itself and
 // returns a short base64 JSON summary.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -14,7 +15,8 @@ const path = require('path');
 const PYTHON_TYPES = ['python', 'debugpy'];
 /** Variable names taken as the sample rate / centre frequency, in this order (locals before globals). */
 const RATE_NAMES = ['fs', 'Fs', 'FS', 'sample_rate', 'samp_rate', 'sampling_rate', 'sample_rate_hz', 'sr', 'rate'];
-const CENTRE_NAMES = ['fc', 'Fc', 'center_freq', 'centre_freq', 'center_frequency', 'center_frequency_hz', 'f_center', 'freq'];
+// ("freq" is not one: it is as often a tone's frequency as a centre)
+const CENTRE_NAMES = ['fc', 'Fc', 'center_freq', 'centre_freq', 'center_frequency', 'center_frequency_hz', 'f_center'];
 
 // The helper. mode 'probe': what the array is and any sample rate / centre found; 'write': the recording, at opts.out.
 const HELPER = `
@@ -45,21 +47,25 @@ def __rftb_view(x, mode, opts, scopes):
     if info['samples'] == 0:
         info['error'] = 'the array is empty'
         return done(info)
-    def find(names):
+    def find(names, positive):
+        # a real number (a Python int / float or a NumPy scalar), not a bool; a rate above 0
         for scope in scopes:
             for n in names:
                 v = scope.get(n) if hasattr(scope, 'get') else None
-                if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v:
-                    return {'name': n, 'value': float(v)}
+                if v is None or isinstance(v, (bool, np.bool_)):
+                    continue
                 try:
-                    if v is not None and np.ndim(v) == 0 and np.isrealobj(v) and np.isfinite(v):
-                        return {'name': n, 'value': float(v)}
+                    if not (isinstance(v, (int, float)) or (isinstance(v, np.generic) and v.dtype.kind in 'iuf')):
+                        continue
+                    f = float(v)
                 except Exception:
-                    pass
+                    continue
+                if f == f and abs(f) != float('inf') and (f > 0 or not positive):
+                    return {'name': n, 'value': f}
         return None
     if mode == 'probe':
-        info['rate'] = find(opts['rate_names'])
-        info['centre'] = find(opts['centre_names'])
+        info['rate'] = find(opts['rate_names'], True)
+        info['centre'] = find(opts['centre_names'], False)
         return done(info)
     out = opts['out']
     if kind == 'complex':
@@ -71,8 +77,9 @@ def __rftb_view(x, mode, opts, scopes):
             scale = float(2 ** (8 * a.dtype.itemsize - 1))
         elif a.dtype.kind == 'u':
             scale, offset = float(2 ** (8 * a.dtype.itemsize - 1)), float(2 ** (8 * a.dtype.itemsize - 1)) - 0.5
-        p = (a.astype(np.float64) - offset) / scale
-        z = (p[:, 0] + 1j * p[:, 1]).astype(np.complex64)
+        z = np.empty(a.shape[0], dtype=np.complex64)
+        z.real = (a[:, 0].astype(np.float32) - np.float32(offset)) / np.float32(scale)
+        z.imag = (a[:, 1].astype(np.float32) - np.float32(offset)) / np.float32(scale)
         info['scaled'] = scale != 1.0
     meta = {
         'global': {'core:datatype': 'cf32_le', 'core:sample_rate': opts['rate'], 'core:version': '1.0.0',
@@ -81,25 +88,37 @@ def __rftb_view(x, mode, opts, scopes):
         'captures': [dict({'core:sample_start': 0}, **({'core:frequency': opts['centre']} if opts['centre'] is not None else {}))],
         'annotations': [],
     }
+    import tempfile
     d = os.path.dirname(out)
     if not os.path.isdir(d):
-        os.makedirs(d)
-    # each file replaced whole, so a viewer reloading meanwhile never reads half of one
-    z.tofile(out + '.sigmf-data.tmp')
-    os.replace(out + '.sigmf-data.tmp', out + '.sigmf-data')
-    with open(out + '.sigmf-meta.tmp', 'w') as f:
-        json.dump(meta, f, indent=2)
-    os.replace(out + '.sigmf-meta.tmp', out + '.sigmf-meta')
+        os.makedirs(d, 0o700)
+    # each file written new (mkstemp: created, never opened if there) and replaced whole, so a viewer reloading meanwhile never
+    # reads half of one, and nothing placed in the folder beforehand is written through
+    def put(final, write):
+        fd, tmp = tempfile.mkstemp(dir=d, prefix='.rftb-')
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                write(f)
+            os.replace(tmp, final)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    put(out + '.sigmf-data', lambda f: f.write(z.tobytes()))
+    put(out + '.sigmf-meta', lambda f: f.write(json.dumps(meta, indent=2).encode()))
     info['written'] = out
     return done(info)
 `;
 
-/** The Python expression that runs the helper on `expr` in the paused frame. `mode`: 'probe' | 'write'; `opts`: what the helper
+/** The Python expression that runs the helper on `expr` in the paused frame (evaluated with the frame's locals over its globals
+ *  as one namespace, so a comprehension or lambda in it sees the locals, as it would typed in the program). `mode`: 'probe' | 'write'; `opts`: what the helper
  *  reads (JSON). The helper's source and the user's expression are both string literals (JSON strings are valid Python ones). */
 function buildExpression(expr, mode, opts = {}) {
   const o = JSON.stringify({ rate_names: RATE_NAMES, centre_names: CENTRE_NAMES, expr, ...opts });
   return '(lambda __rftb_g, __rftb_l: (lambda __rftb_ns: (exec(' + JSON.stringify(HELPER) + ', __rftb_ns), '
-    + '__rftb_ns["__rftb_view"](eval(' + JSON.stringify(expr) + ', __rftb_g, __rftb_l), ' + JSON.stringify(mode) + ', '
+    + '__rftb_ns["__rftb_view"](eval(' + JSON.stringify(expr) + ', {**__rftb_g, **__rftb_l}), ' + JSON.stringify(mode) + ', '
     + JSON.stringify(o) + ', (__rftb_l, __rftb_g)))[1])({}))(globals(), locals())';
 }
 
@@ -107,18 +126,36 @@ function buildExpression(expr, mode, opts = {}) {
  *  adapter's text when it is not one (the evaluation failed: e.g. a NameError in the expression). */
 function parseResult(result) {
   const m = /^\s*(?:b?(['"]))?([A-Za-z0-9+/=]+)\1?\s*$/.exec(String(result));
-  if (!m) throw new Error(String(result).slice(0, 300));
+  if (!m) {
+    // a Python traceback: its last line says what went wrong ("NameError: name 'x' is not defined")
+    const lines = String(result).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    throw new Error((lines.pop() || 'no result').slice(0, 300));
+  }
   return JSON.parse(Buffer.from(m[2], 'base64').toString('utf8'));
 }
 
-/** A file name for an expression: letters, digits, '_', '.', '-' only, at most 60 characters. */
+/** A file name for an expression: letters, digits, '_', '.', '-' only, at most 60 characters, then a short hash of the whole
+ *  expression (x[0] and x_0, or two long ones alike at the start, get files of their own). */
 function safeName(expr) {
   const s = String(expr).replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^[_.]+|_+$/g, '').slice(0, 60);
-  return s || 'array';
+  return `${s || 'array'}-${crypto.createHash('sha1').update(String(expr)).digest('hex').slice(0, 8)}`;
 }
 
 /** The folder for this window's arrays. */
 const tempRoot = (base = os.tmpdir(), pid = process.pid) => path.join(base, `rftoolbench-debug-${pid}`);
+
+/** Makes `dir` private to this user (0700), or checks that it already is: a real folder (not a link), ours, closed to others.
+ *  The temp folder is shared: anyone could make this name first, to read the arrays or have them written elsewhere. */
+function ensurePrivateDir(dir) {
+  try { fs.mkdirSync(dir, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const st = fs.lstatSync(dir);
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (!st.isDirectory() || st.isSymbolicLink()) throw new Error(`${dir} is not a folder: remove it`);
+  if (process.platform !== 'win32' && ((uid !== null && st.uid !== uid) || (st.mode & 0o077) !== 0)) {
+    throw new Error(`${dir} is not private to you (owner or permissions): remove it`);
+  }
+  return dir;
+}
 
 /** Removes the folders left by windows that have gone (their process no longer runs). */
 function cleanStale(base = os.tmpdir(), alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }) {
@@ -139,6 +176,7 @@ class DebugViewer {
     this.root = tempRoot(base);
     this.watches = new Map(); // debug session id -> Map(expr -> {expr, out, rate, centre, frameName})
     this.written = new Map(); // debug session id -> Set(out base)
+    this.tracked = new Set(); // debug session ids whose adapter messages we see (stops come from there)
     try { cleanStale(base); } catch { /* the temp folder unreadable: nothing to clean */ }
   }
 
@@ -192,12 +230,12 @@ class DebugViewer {
         title: `View ${expr} (${probe.samples.toLocaleString()} samples, ${probe.dtype}) in RF Toolbench`,
         prompt: `Sample rate, samples per second (2.4M, 48k)${probe.rate && !remembered ? `: from the variable ${probe.rate.name}` : ''}`,
         value: guess ? String(guess) : '',
-        validateInput: (t) => (parseRate(t) ? null : 'a positive number, SI suffixes allowed (2.4M)'),
+        validateInput: (t) => (parseRate(t) ? null : 'a positive number, SI suffixes allowed (48k, 2.4M; M, not m)'),
       });
       if (answer === undefined) return;
       const rate = parseRate(answer);
       await this.context.workspaceState.update(`rftoolbench.debugRate:${expr}`, rate);
-      const w = { expr, out: path.join(this.root, safeName(expr)), rate, centre: probe.centre ? probe.centre.value : null };
+      const w = { expr, out: path.join(ensurePrivateDir(this.root), safeName(expr)), rate, centre: probe.centre ? probe.centre.value : null };
       await this.write(session, frameId, w);
       await v.commands.executeCommand('vscode.openWith', v.Uri.file(`${w.out}.sigmf-meta`), 'rftoolbench.iqViewer', v.ViewColumn.Beside);
       const keep = await v.window.showInformationMessage(
@@ -241,6 +279,18 @@ class DebugViewer {
     }
   }
 
+  /** The focused stack frame changed. For a session without a tracker (it began before this extension was active), a newly
+   *  paused thread's top frame is the only sign of a stop: rewrite the watched arrays then. Tracked sessions use 'stopped'. */
+  onStackItem(item) {
+    if (!item || item.frameId === undefined || !item.session || this.tracked.has(item.session.id)) return;
+    const list = this.watches.get(item.session.id);
+    if (!list || !list.size) return;
+    const key = `${item.threadId}:${item.frameId}`;
+    if (this.lastItem === key) return;
+    this.lastItem = key;
+    this.onStopped(item.session, item.threadId);
+  }
+
   /** The debug session ended: its watches stop and its files go. */
   onTerminated(session) {
     this.watches.delete(session.id);
@@ -257,9 +307,14 @@ class DebugViewer {
   /** A debug adapter tracker factory: passes 'stopped' events of Python sessions to onStopped. */
   trackerFactory() {
     return {
-      createDebugAdapterTracker: (session) => (PYTHON_TYPES.includes(session.type) ? {
-        onDidSendMessage: (m) => { if (m && m.type === 'event' && m.event === 'stopped' && m.body) this.onStopped(session, m.body.threadId); },
-      } : undefined),
+      createDebugAdapterTracker: (session) => {
+        if (!PYTHON_TYPES.includes(session.type)) return undefined;
+        this.tracked.add(session.id);
+        return {
+          onDidSendMessage: (m) => { if (m && m.type === 'event' && m.event === 'stopped' && m.body) this.onStopped(session, m.body.threadId); },
+          onExit: () => this.tracked.delete(session.id),
+        };
+      },
     };
   }
 
@@ -269,11 +324,12 @@ class DebugViewer {
   }
 }
 
+/** "2.4M", "48k", "1e6", "250 ksps" -> samples per second, or null. A lower-case m is refused: milli or mega? */
 function parseRate(t) {
-  const m = /^\s*([0-9]*\.?[0-9]+(?:e[+-]?\d+)?)\s*([kMG]?)\s*(?:sps|Hz)?\s*$/i.exec(String(t));
+  const m = /^\s*([0-9]*\.?[0-9]+(?:[eE][+-]?\d+)?)\s*([kKMgG]?)\s*(?:[sS][pP][sS]|[hH][zZ])?\s*$/.exec(String(t));
   if (!m) return null;
   const v = +m[1] * { '': 1, k: 1e3, m: 1e6, g: 1e9 }[m[2].toLowerCase()];
   return v > 0 && Number.isFinite(v) ? v : null;
 }
 
-module.exports = { DebugViewer, buildExpression, parseResult, safeName, tempRoot, cleanStale, parseRate, HELPER, PYTHON_TYPES };
+module.exports = { DebugViewer, buildExpression, parseResult, safeName, tempRoot, ensurePrivateDir, cleanStale, parseRate, HELPER, PYTHON_TYPES };

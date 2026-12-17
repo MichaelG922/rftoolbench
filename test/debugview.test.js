@@ -35,6 +35,12 @@ def work():
     fc = 433.92e6
     if os.environ.get('LOCAL_RATE'):
         sample_rate = 1e6
+    if os.environ.get('BAD_RATES'):
+        # not sample rates: a flag, zero, a NumPy bool, a negative one; the global fs is next
+        Fs = True
+        FS = 0
+        sample_rate = np.bool_(True)
+        samp_rate = -5.0
     expr = sys.stdin.read()
     print(repr(eval(expr, globals(), locals())))
 work()
@@ -92,8 +98,11 @@ test('quoting: quotes, backslashes, a comment and new lines in the expression ca
   const meta = JSON.parse(fs.readFileSync(path.join(dir, 'w.sigmf-meta'), 'utf8'));
   assert.strictEqual(meta.captures[0]['core:frequency'], 5);
   assert.ok(meta.global['core:description'].includes('weird['));
-  assert.strictEqual(dv.safeName(expr), 'weird_a_b_the_burst_quoted');
-  assert.strictEqual(dv.safeName('???'), 'array');
+  assert.match(dv.safeName(expr), /^weird_a_b_the_burst_quoted-[0-9a-f]{8}$/);
+  assert.match(dv.safeName('???'), /^array-[0-9a-f]{8}$/);
+  // expressions that clean to the same name still get files of their own
+  assert.notStrictEqual(dv.safeName('x[0]'), dv.safeName('x_0'));
+  assert.notStrictEqual(dv.safeName(`${'a'.repeat(60)}1`), dv.safeName(`${'a'.repeat(60)}2`));
 });
 
 test('probe: the sample rate and centre found by name, locals first; clear messages for other types', { skip }, async () => {
@@ -101,6 +110,11 @@ test('probe: the sample rate and centre found by name, locals first; clear messa
   assert.deepStrictEqual([r.kind, r.samples, r.dtype, r.rate, r.centre], ['complex', 1000, 'complex64', { name: 'fs', value: 2.4e6 }, { name: 'fc', value: 433.92e6 }]);
   r = await evaluate(session({ LOCAL_RATE: '1' }), 'x', 'probe');
   assert.deepStrictEqual(r.rate, { name: 'sample_rate', value: 1e6 }, 'a local before a global');
+  r = await evaluate(session({ BAD_RATES: '1' }), 'x', 'probe');
+  assert.deepStrictEqual(r.rate, { name: 'fs', value: 2.4e6 }, 'booleans, zero and negatives are not rates');
+  // a comprehension in the expression sees the frame's locals (one namespace, as in the program)
+  r = await evaluate(session(), '[x[i] for i in range(10)]', 'probe');
+  assert.deepStrictEqual([r.error, r.kind, r.samples], [undefined, 'complex', 10]);
   for (const [expr, re] of [
     ['real', /a float32 array of shape \(1000,\): View in RF Toolbench needs a 1-D complex array \(complex64 \/ complex128\) or a real \(N, 2\) array/],
     ['lst', /a int64 array of shape \(3,\)/],
@@ -119,7 +133,12 @@ test('parseResult: quoted base64 as debugpy shows a str; anything else is report
   assert.deepStrictEqual(dv.parseResult(`'${b}'`), { a: 1 });
   assert.deepStrictEqual(dv.parseResult(b), { a: 1 });
   assert.throws(() => dv.parseResult("Traceback (most recent call last): NameError"), /NameError/);
+  // a traceback: its last line only
+  assert.throws(() => dv.parseResult('Traceback (most recent call last):\n  File "<string>", line 1, in <module>\nNameError: name \'q\' is not defined\n'), (e) => e.message === "NameError: name 'q' is not defined");
   assert.strictEqual(dv.parseRate('2.4M'), 2.4e6);
+  assert.strictEqual(dv.parseRate('5m'), null, 'milli or mega? refused');
+  assert.strictEqual(dv.parseRate('48K'), 48e3);
+  assert.strictEqual(dv.parseRate('1e6 SPS'), 1e6);
   assert.strictEqual(dv.parseRate('48 ksps'), 48e3);
   assert.strictEqual(dv.parseRate('-1'), null);
   assert.strictEqual(dv.parseRate('fast'), null);
@@ -146,8 +165,9 @@ test('the command: asks the rate (found or remembered), opens the recording, upd
   assert.deepStrictEqual(stub.log.error, []);
   assert.strictEqual(offered.value, '2400000');
   assert.match(offered.prompt, /from the variable fs/);
-  assert.strictEqual(offered.validateInput('abc'), 'a positive number, SI suffixes allowed (2.4M)');
-  const out = path.join(dv.tempRoot(base), 'x');
+  assert.strictEqual(offered.validateInput('abc'), 'a positive number, SI suffixes allowed (48k, 2.4M; M, not m)');
+  const out = path.join(dv.tempRoot(base), dv.safeName('x'));
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(dv.tempRoot(base)).mode & 0o777, 0o700, 'the folder is private');
   const open = stub.log.commands.find((c) => c[0] === 'vscode.openWith');
   assert.strictEqual(open[1].fsPath, `${out}.sigmf-meta`);
   assert.strictEqual(open[2], 'rftoolbench.iqViewer');
@@ -213,4 +233,56 @@ test('folders of windows that have gone are removed; this window\'s and live one
   const removed = dv.cleanStale(base, (pid) => pid === 999999902);
   assert.strictEqual(removed, 1);
   assert.deepStrictEqual(fs.readdirSync(base).sort(), [`rftoolbench-debug-${process.pid}`, 'rftoolbench-debug-999999902', 'unrelated'].sort());
+});
+
+test('the folder: made private, and refused when someone else could have made it; files never written through a planted link', { skip }, async (t) => {
+  if (process.platform === 'win32') return;
+  const base = tmpdir(), dir = path.join(base, 'p');
+  dv.ensurePrivateDir(dir);
+  assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o700);
+  dv.ensurePrivateDir(dir); // already there and private: fine
+  fs.chmodSync(dir, 0o777);
+  assert.throws(() => dv.ensurePrivateDir(dir), /not private to you/);
+  const elsewhere = path.join(base, 'elsewhere'), link = path.join(base, 'l');
+  fs.mkdirSync(elsewhere, { mode: 0o700 });
+  fs.symlinkSync(elsewhere, link);
+  assert.throws(() => dv.ensurePrivateDir(link), /not a folder/);
+  // the program writes new temporary files (never an existing name), so a link planted where one used to go is left alone
+  const out = path.join(base, 'safe');
+  fs.mkdirSync(out, { mode: 0o700 });
+  const victim = path.join(base, 'victim.txt');
+  fs.writeFileSync(victim, 'keep');
+  for (const ext of ['.sigmf-data.tmp', '.sigmf-meta.tmp']) fs.symlinkSync(victim, path.join(out, `w${ext}`));
+  const r = await evaluate(session(), 'x', 'write', { out: path.join(out, 'w'), rate: 1e3, centre: null });
+  assert.strictEqual(r.error, undefined, r.error);
+  assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'keep');
+  assert.strictEqual(fs.statSync(path.join(out, 'w.sigmf-data')).size, 8000);
+  assert.deepStrictEqual(fs.readdirSync(out).filter((n) => n.startsWith('.rftb-')), [], 'no temporary files left');
+});
+
+test('a session begun before the extension was active (no tracker): updates at each stop from the focused frame', { skip }, async (t) => {
+  const sess = session();
+  const { stub, viewer, base } = harness(t, sess);
+  stub.vscode.window.showInputBox = async (o) => o.value;
+  stub.answers.info.push('Update at each stop');
+  await viewer.view('x');
+  const out = path.join(dv.tempRoot(base), dv.safeName('x'));
+  const first = fs.readFileSync(`${out}.sigmf-data`);
+  sess.top = 4;
+  viewer.onStackItem({ session: sess, threadId: 1, frameId: 4 });
+  for (let i = 0; i < 100 && fs.readFileSync(`${out}.sigmf-data`).equals(first); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!fs.readFileSync(`${out}.sigmf-data`).equals(first), 'updated');
+  // a tracked session: its 'stopped' events do it, the focused frame does not (no double writes)
+  viewer.trackerFactory().createDebugAdapterTracker(sess);
+  const n = sess.requests.length;
+  viewer.onStackItem({ session: sess, threadId: 1, frameId: 5 });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.strictEqual(sess.requests.length, n);
+});
+
+test('the package: activated by Python debug sessions (so their stops are seen); the editor entry only while paused', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  for (const t of ['debugpy', 'python']) assert.ok(pkg.activationEvents.includes(`onDebugAdapterProtocolTracker:${t}`), t);
+  const ed = pkg.contributes.menus['editor/context'].find((m) => m.command === 'rftoolbench.viewDebugExpression');
+  assert.match(ed.when, /debugState == 'stopped'/);
 });

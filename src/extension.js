@@ -34,6 +34,7 @@ function activate(context) {
     vscode.commands.registerCommand('rftoolbench.viewDebugExpression', () => debugViewer.viewSelection()),
     vscode.debug.registerDebugAdapterTrackerFactory('*', debugViewer.trackerFactory()),
     vscode.debug.onDidTerminateDebugSession((s) => debugViewer.onTerminated(s)),
+    ...(vscode.debug.onDidChangeActiveStackItem ? [vscode.debug.onDidChangeActiveStackItem((item) => debugViewer.onStackItem(item))] : []),
     { dispose: () => pool.dispose() },
   );
 }

@@ -490,19 +490,23 @@ RF Toolbench**. In the editor, select an expression, right-click and pick **View
   - 1-D complex arrays (complex64 / complex128; an (N, 1) column too);
   - real (N, 2) arrays of I, Q pairs. Integer pairs are scaled to full scale as the viewer reads them (int16 / 32768).
   - Anything else gets a message saying what it is.
+  - A masked array is viewed as its data: the mask is dropped.
 - **Sample rate:**
-  - It is asked for, offered from a variable named like `fs`, `sample_rate`, `samp_rate`, `sampling_rate`, `sr` or `rate`
-    (locals before globals).
+  - It is asked for, offered from a number (not a flag) above 0 in a variable named like `fs`, `sample_rate`, `samp_rate`,
+    `sampling_rate`, `sr` or `rate` (locals before globals). Write `M` for mega: a lower-case `m` is refused.
   - Once given, it is remembered for that expression.
   - A variable like `fc` or `center_freq` sets the centre frequency.
 - **How it works:**
   - The array is written by the program itself, through the debugger, as a cf32 SigMF recording in a temporary folder. It
     then opens beside the editor.
-  - The expression is passed as a string, so nothing in it can break the code around it.
+  - The expression is passed as a string, so nothing in it can break the code around it. It sees the frame's locals and
+    globals as one namespace, as code typed at that line would (a comprehension can use the locals).
+  - The folder is private to you (`0700`); a folder of that name made by someone else is refused.
   - It needs NumPy in the program, and the program running on this machine. A program in a container or on another
     machine writes where this window cannot see, and is told so.
 - **Update at each stop** (offered after opening) writes the array again whenever the program stops. The open viewer then
-  reloads with auto-reload. An expression not in scope at a stop is skipped, with a status-bar note.
+  reloads with auto-reload. An expression not in scope at a stop is skipped, with a status-bar note. The sample rate and
+  centre stay as first chosen.
 - **Cleanup:** the files are removed when the debug session ends, and the folder when the window closes. Folders left by
   windows that crashed are removed at the next start.
 

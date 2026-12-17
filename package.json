@@ -38,7 +38,10 @@
   "bin": {
     "rftoolbench": "bin/rftoolbench.js"
   },
-  "activationEvents": [],
+  "activationEvents": [
+    "onDebugAdapterProtocolTracker:debugpy",
+    "onDebugAdapterProtocolTracker:python"
+  ],
   "contributes": {
     "customEditors": [
       {
@@ -132,7 +135,7 @@
       },
       {
         "command": "rftoolbench.viewDebugExpression",
-        "title": "View in RF Toolbench",
+        "title": "View Selected Array in RF Toolbench (Python debugger)",
         "category": "RF Toolbench"
       },
       {
@@ -194,7 +197,7 @@
       "editor/context": [
         {
           "command": "rftoolbench.viewDebugExpression",
-          "when": "inDebugMode && (debugType == python || debugType == debugpy) && editorLangId == python",
+          "when": "inDebugMode && debugState == 'stopped' && (debugType == python || debugType == debugpy) && editorLangId == python",
           "group": "debug@90"
         },
         {
@@ -222,7 +225,7 @@
         },
         {
           "command": "rftoolbench.viewDebugExpression",
-          "when": "inDebugMode && (debugType == python || debugType == debugpy)"
+          "when": "inDebugMode && debugState == 'stopped' && (debugType == python || debugType == debugpy)"
         },
         {
           "command": "rftoolbench.editMetadata",
