@@ -320,6 +320,7 @@ test('scoring follows the file as it is now, all of it, by position (ids may rep
   posted.length = 0;
   await s.handle({ type: 'score', threshold: 0.5 });
   const [shown, r] = posted;
+  assert.strictEqual(posted.length, 2, 'the list and the result, nothing more');
   assert.strictEqual(shown.type, 'candidates', 'the list is shown again before the result');
   assert.deepStrictEqual(shown.candidates.map((c) => c.id), ['x', 'x']);
   assert.deepStrictEqual([r.result.hits, r.result.false_alarms], [1, 1]);
@@ -386,6 +387,12 @@ test('Add to truth: a new truth file starts with the annotations; a failed write
   await panel.receive({ type: 'addTruth', boxes: [box('', 0.1, 0.2, 100e6, 100.001e6)] });
   assert.strictEqual(stub.log.quickPick.length, asked + 2, 'asked again');
   assert.strictEqual(JSON.parse(fs.readFileSync(meta, 'utf8')).annotations.length, 4);
+  // a box wholly outside the recording: said so, nothing asked or written
+  const warned = stub.log.warn.length, picks = stub.log.quickPick.length;
+  stub.vscode.window.showWarningMessage = async (m) => { stub.log.warn.push(m); };
+  await panel.receive({ type: 'addTruth', boxes: [box('', 5, 6, 100e6, 100.001e6)] });
+  assert.match(stub.log.warn[warned], /outside the recording/);
+  assert.strictEqual(stub.log.quickPick.length, picks);
 });
 
 test('appendAnnotations: CRLF kept; a value "annotations" does not move the indent; layouts it cannot add to safely are refused', () => {
@@ -411,4 +418,29 @@ test('appendAnnotations: CRLF kept; a value "annotations" does not move the inde
     assert.throws(() => score.appendAnnotations(f, [box('', 0, 1, 10, 20)], { sampleRate: 100 }), re, text);
     assert.strictEqual(fs.readFileSync(f, 'utf8'), text, 'left as it was');
   }
+});
+
+test('second review: disjoint boxes never match; large inputs stay quick; tab-indented and mostly-LF files keep their style', () => {
+  // a threshold of almost nothing still needs an overlap
+  const r = score.score([box('T', 0.1, 0.2, 1e6, 1.001e6)], [box('D', 0, 0.01, 0.996e6, 0.997e6)], { threshold: 1e-10 });
+  assert.deepStrictEqual([r.hits, r.misses, r.false_alarms], [0, 1, 1]);
+  // 100k detections against 1k truth boxes over an hour
+  let seed = 3;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const boxes = (n, id) => Array.from({ length: n }, (_, k) => { const t0 = rnd() * 3600, f0 = rnd() * 1e6; return box(`${id}${k}`, t0, t0 + 0.01 + rnd(), f0, f0 + 1e3 + rnd() * 1e4); });
+  const truth = boxes(1000, 't'), det = boxes(100000, 'd'), t = Date.now();
+  const big = score.score(truth, det, { threshold: 0.5 });
+  assert.ok(Date.now() - t < 3000, `took ${Date.now() - t} ms`);
+  assert.strictEqual(big.hits + big.misses, 1000);
+  // tabs
+  const dir = tmpdir(), f = path.join(dir, 't.sigmf-meta');
+  fs.writeFileSync(f, '{\n\t"global": {},\n\t"annotations": [\n\t\t{"core:sample_start": 0}\n\t]\n}\n');
+  score.appendAnnotations(f, [box('', 0, 1, 10, 20)], { sampleRate: 100 });
+  const tabbed = fs.readFileSync(f, 'utf8');
+  assert.ok(/\n\t\t\{\n\t\t\t"core:sample_start": 0,/.test(tabbed), tabbed);
+  assert.ok(!/\n {2,}"/.test(tabbed), 'no space indents');
+  // LF lines with one stray CRLF: LF
+  fs.writeFileSync(f, '{\n  "global": {},\n  "annotations": []\r\n}\n');
+  score.appendAnnotations(f, [box('', 0, 1, 10, 20)], { sampleRate: 100 });
+  assert.strictEqual((fs.readFileSync(f, 'utf8').match(/\r\n/g) || []).length, 1, 'only the line that had it');
 });

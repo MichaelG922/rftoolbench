@@ -29,14 +29,19 @@ const stats = (xs) => {
 function score(truth, detections, { threshold = 0.5 } = {}) {
   if (!(threshold > 0 && threshold <= 1)) throw new Error(`threshold: an overlap (IoU) above 0 and at most 1, got ${threshold}`);
   const pairs = [];
-  // only pairs that overlap in time can match: sweep the detections sorted by start
+  // only pairs that overlap in time can match. Detections sorted by start: those that can overlap truth box t start after
+  // t.t0 - (the longest detection) and before t.t1, a range found by binary search
   const order = detections.map((d, j) => j).sort((a, b) => detections[a].t0 - detections[b].t0);
+  const starts = order.map((j) => detections[j].t0);
+  const longest = detections.reduce((m, d) => Math.max(m, d.t1 - d.t0), 0);
+  const firstAtLeast = (x) => { let lo = 0, hi = starts.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (starts[mid] < x) lo = mid + 1; else hi = mid; } return lo; };
   truth.forEach((t, i) => {
-    for (const j of order) {
-      const d = detections[j];
+    for (let k = firstAtLeast(t.t0 - longest); k < order.length; k++) {
+      const j = order[k], d = detections[j];
       if (d.t0 >= t.t1) break;
       const v = iou(t, d);
-      if (v >= threshold - 1e-9) pairs.push({ i, j, v }); // an overlap of exactly 1/3 at 1/3 matches, rounding or not
+      // an overlap of exactly 1/3 at 1/3 matches, rounding or not; boxes that do not overlap never do, whatever the threshold
+      if (v > 0 && v >= threshold * (1 - 1e-9)) pairs.push({ i, j, v });
     }
   });
   pairs.sort((a, b) => b.v - a.v || a.i - b.i || a.j - b.j);
@@ -172,17 +177,20 @@ function appendAnnotations(metaPath, boxes, { sampleRate, comment = 'ground trut
   const loc = locateAnnotations(text);
   const indentOf = (k) => ' '.repeat(k);
   // the file's own line ending (Windows files keep CRLF)
-  const NL = /\r\n/.test(text) ? '\r\n' : '\n';
+  const crlf = (text.match(/\r\n/g) || []).length, lf = (text.match(/\n/g) || []).length;
+  const NL = crlf * 2 > lf ? '\r\n' : '\n'; // the ending most lines use
   const item = (a, pad) => JSON.stringify(a, null, 2).split('\n').map((l) => pad + l).join(NL);
   let out;
   if (loc.kind === 'array') {
     // match the file's indentation: of the line holding "annotations", plus two
     const lineStart = text.lastIndexOf('\n', loc.keyAt) + 1;
-    const base = /^[ \t]*/.exec(text.slice(lineStart))[0].length;
-    const body = anns.map((a) => item(a, indentOf(base + 2))).join(`,${NL}`);
+    const lead = /^[ \t]*/.exec(text.slice(lineStart))[0], tabs = lead.includes('\t');
+    // a tab-indented file: one more tab, and tabs within the item too
+    const pad = tabs ? `${lead}\t` : indentOf(lead.length + 2);
+    const body = anns.map((a) => (tabs ? JSON.stringify(a, null, '\t').split('\n').map((l) => pad + l).join(NL) : item(a, pad))).join(`,${NL}`);
     const [head, tail] = split(text, loc.at);
     // an empty "[]" on one line opens up; otherwise the new items go after the last, before the white space that closed it
-    out = `${head}${loc.empty ? '' : ','}${NL}${body}${loc.empty && !/\n/.test(text.slice(head.length, loc.at)) ? `${NL}${indentOf(base)}` : ''}${tail}`;
+    out = `${head}${loc.empty ? '' : ','}${NL}${body}${loc.empty && !/\n/.test(text.slice(head.length, loc.at)) ? `${NL}${lead}` : ''}${tail}`;
   } else {
     const [head, tail] = split(text, loc.at);
     const empty = /\{$/.test(head);

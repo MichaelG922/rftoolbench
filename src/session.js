@@ -105,7 +105,9 @@ class ViewerSession {
       // coloured is what was scored (the view shows at most candidates.MAX_CANDIDATES)
       det = candidates.load(this.candidatesPath, { max: Infinity });
     } catch (e) { return fail(e.code === 'ENOENT' ? `${path.basename(e.path || '')} not found` : e.message); }
-    this.showCandidates(this.candidatesPath);
+    // the list drawn is the one scored (one read of the file), cut to what the view draws
+    const shown = { ...det, candidates: det.candidates.slice(0, candidates.MAX_CANDIDATES), truncated: det.candidates.length > candidates.MAX_CANDIDATES };
+    this.post({ type: 'candidates', name: path.basename(this.candidatesPath), dir: path.basename(path.dirname(this.candidatesPath)), ...shown, notes: candidates.check(shown, desc) });
     const result = score.score(truth.boxes, det.candidates, { threshold });
     this.lastScore = {
       recording: path.basename(desc.dataPath), candidates_file: this.candidatesPath, truth_file: truth.path, truth_source: truth.source,

@@ -640,7 +640,7 @@ class IqEditorProvider {
     const boxes = (msg.boxes || []).filter((b) => b && Number.isFinite(b.t0 + b.t1 + b.f0 + b.f1))
       .map((b) => ({ ...b, t0: Math.max(0, b.t0), t1: Math.min(dur, b.t1), f0: Math.max(fc - half, b.f0), f1: Math.min(fc + half, b.f1) }))
       .filter((b) => b.t1 > b.t0 && b.f1 > b.f0);
-    if (!boxes.length) return;
+    if (!boxes.length) { vscode.window.showWarningMessage('RF Toolbench: the box lies outside the recording: nothing added to the truth.'); return; }
     const file = score.truthPath(desc), key = `rftoolbench.truthDest:${desc.dataPath}`;
     // scoring reads a truth file before the annotations: a new one starts with them, so they still count
     const annotated = score.annotationBoxes(desc);

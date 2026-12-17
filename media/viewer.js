@@ -1538,7 +1538,7 @@
   }
   function onScoreResult(msg) {
     if (msg.error) { clearScore(); $('candscoreline').hidden = false; $('candscoreline').textContent = `⚠ ${msg.error}`; return; }
-    const r = msg.result, pct = (x) => (x === null ? '–' : `${(100 * x).toFixed(1)} %`);
+    const r = msg.result, pct = (x) => (x === null ? '–' : x > 0 && x < 0.001 ? `${(100 * x).toPrecision(2)} %` : `${(100 * x).toFixed(1)} %`);
     scored = {
       result: r, truth: msg.truth,
       // by position, not id: a detector may repeat ids
