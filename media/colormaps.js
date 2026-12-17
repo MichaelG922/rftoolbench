@@ -52,5 +52,5 @@
     const v = table[i];
     return `rgb(${v & 255},${(v >> 8) & 255},${(v >> 16) & 255})`;
   }
-  window.Colormaps = { lut, css };
+  window.Colormaps = { lut, css, names: [...Object.keys(fits), ...Object.keys(stops), "gray"] };
 })();

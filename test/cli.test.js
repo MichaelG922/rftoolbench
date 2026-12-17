@@ -115,12 +115,107 @@ test('a raw file with its metadata given on the command line; errors are clear a
     [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--kind', 'waterfall'], /spectrogram or spectrum/, 1],
     [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--width', '5'], /16 to 8192/, 1],
     [['measure', path.join(dir, 'missing.cf32')], /not found|ENOENT|no such/i, 1],
+    // values checked, not guessed at
+    [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--colormap', 'plasma'], /--colormap: one of (?=.*nightfire)(?=.*gray)/, 1],
+    [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--fft', '1000'], /power of two/, 1],
+    [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--fft', '-4096'], /power of two/, 1],
+    [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--width', '0x100'], /whole number of pixels/, 1],
+    [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--height', '1e3'], /whole number of pixels/, 1],
+    [['render', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--range', '-20:-100'], /HI above LO/, 1],
+    [['measure', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--time', '0:1m'], /not a time/, 1],
+    [['measure', raw, '--datatype', 'ci16_le', '--sample-rate', '0'], /--sample-rate must be above 0/, 1],
+    [['measure', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--freq', '1k:2k'], /centre frequency is unknown/, 1],
+    [['measure', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--time', '0.1:0.2', '--focus', '0.3'], /outside the box/, 1],
+    // the command line itself
+    [['measure', raw, '--time', '0:1', '--time', '0:2'], /--time given twice/, 2],
+    [['measure', raw, '--sample-rate', '--datatype', 'ci16_le'], /--sample-rate needs a value/, 2],
+    [['measure', raw, '--sample-rate='], /--sample-rate needs a value/, 2],
+    [['measure', raw, '--no-time-domain=1'], /takes no value/, 2],
+    [['measure', raw, '--out', 'x.png'], /--out is for render, not measure/, 2],
+    [['render', raw, '--focus', '0.1'], /--focus is for measure, not render/, 2],
   ]) {
     r = run(...args);
     assert.strictEqual(r.status, code, `${args.join(' ')}: ${r.stderr}`);
     assert.ok(re.test(r.stderr), `${args.join(' ')}: ${r.stderr}`);
   }
+  // --help: the usage on stdout, success
+  r = run('--help');
+  assert.strictEqual(r.status, 0);
+  assert.ok(/usage:/.test(r.stdout) && /--focus/.test(r.stdout));
+  // --opt=value, times in ms, a k FFT size; no centre: absolute frequencies null, offsets given
+  const png = path.join(dir, 'k.png');
+  r = run('render', raw, '--datatype=ci16_le', '--sample-rate=48k', '--time=100ms:300ms', '--fft=1k', `--out=${png}`, '--colormap=gray');
+  assert.strictEqual(r.status, 0, r.stderr);
+  const info = JSON.parse(r.stdout);
+  assert.strictEqual(info.fft_size, 1024);
+  assert.ok(Math.abs(info.box.start_s - 0.1) < 1e-12 && Math.abs(info.box.end_s - 0.3) < 1e-12);
+  assert.strictEqual(info.box.low_hz, null);
+  assert.strictEqual(info.box.offset_low_hz, -24000);
+  r = run('measure', raw, '--datatype', 'ci16_le', '--sample-rate', '48k', '--no-time-domain');
+  const m = JSON.parse(r.stdout);
+  assert.strictEqual(m.center_frequency_hz, null);
+  assert.strictEqual(m.measure.peak_frequency_hz, null);
+  assert.ok(Math.abs(m.measure.peak_offset_hz - 6e3) < 50);
 });
+
+test('measure --focus: the I/Q window sits around the given time, as the viewer\'s playhead', () => {
+  const dir = tmpdir(), base = path.join(dir, 'long');
+  // 3 s at 1 Msps: a box this long is cut to a window (about 1 s); noise early on, PSK late
+  synth.writeRecording({ sample_rate: 1e6, duration: 3, seed: 2, noise_dbfs: -50, signals: [
+    { type: 'psk', order: 2, symbol_rate: 50e3, frequency: 0, start: 1.9, duration: 1.05, snr_db: 25 },
+  ] }, base);
+  const at = (focus) => {
+    const r = run('measure', `${base}.sigmf-meta`, '--offset', '-100k:100k', ...(focus === null ? [] : ['--focus', focus]));
+    assert.strictEqual(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout).time_domain;
+  };
+  const early = at('0.8s'), late = at('2450ms');
+  assert.ok(early.whole_box === false && late.whole_box === false);
+  const mid = (td) => td.iq_start_s + td.iq_samples / td.iq_rate_hz / 2;
+  assert.ok(Math.abs(mid(early) - 0.8) < 0.01, `early window centred at ${mid(early)}`);
+  assert.ok(Math.abs(mid(late) - 2.45) < 0.01, `late window centred at ${mid(late)}`);
+  assert.strictEqual(early.symbol_rate, null, 'noise only around 0.8 s');
+  assert.ok(late.symbol_rate && Math.abs(late.symbol_rate.rate_hz - 50e3) < 500, JSON.stringify(late.symbol_rate));
+});
+
+test('render: the default name carries an .npz member; stdout closed early is not an error', () => {
+  const dir = tmpdir(), npz = path.join(dir, 'caps.npz');
+  // two complex64 arrays in an uncompressed .npz (a zip of .npy files): the first and a second named "b"
+  const npy = (n) => {
+    const head = `{'descr': '<c8', 'fortran_order': False, 'shape': (${n},), }`;
+    const pad = 64 - ((10 + head.length + 1) % 64);
+    const h = Buffer.from(`${head}${' '.repeat(pad)}\n`);
+    const pre = Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0, h.length & 255, h.length >> 8]);
+    const data = Buffer.alloc(8 * n);
+    for (let k = 0; k < n; k++) { data.writeFloatLE(Math.cos(k * 0.3), 8 * k); data.writeFloatLE(Math.sin(k * 0.3), 8 * k + 4); }
+    return Buffer.concat([pre, h, data]);
+  };
+  fs.writeFileSync(npz, zipStore([['a.npy', npy(4096)], ['b.npy', npy(4096)]]));
+  const r = run('render', npz, '--member', 'b', '--sample-rate', '1M', '--width', '64', '--height', '32');
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(JSON.parse(r.stdout).png, path.join(dir, 'caps.npz.b.64x32.spectrogram.png'));
+  // `| head -c1`: the reader goes away; no EPIPE trace
+  const sh = spawnSync('/bin/sh', ['-c', `"${process.execPath}" "${BIN}" measure "${npz}" --sample-rate 1M --no-time-domain | head -c1`], { encoding: 'utf8' });
+  assert.ok(!/EPIPE|Error/.test(sh.stderr), sh.stderr);
+});
+
+/** A zip of stored (uncompressed) entries: [[name, Buffer]]. */
+function zipStore(entries) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (b) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const local = [], central = [];
+  let off = 0;
+  for (const [name, data] of entries) {
+    const n = Buffer.from(name), c = crc(data);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt32LE(c, 14); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(data.length, 22); lh.writeUInt16LE(n.length, 26);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt32LE(c, 16); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(data.length, 24); ch.writeUInt16LE(n.length, 28); ch.writeUInt32LE(off, 42);
+    local.push(lh, n, data); central.push(ch, n);
+    off += 30 + n.length + data.length;
+  }
+  const cd = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return Buffer.concat([...local, cd, end]);
+}
 
 test('png: a valid image of the given pixels', () => {
   const rgba = new Uint8Array(3 * 2 * 4).map((_, i) => (i * 37) & 255);

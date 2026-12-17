@@ -425,18 +425,25 @@ rftoolbench measure capture.sigmf-meta --time 0.1:0.4 --offset 50k:150k > burst.
 rftoolbench measure raw.bin --datatype ci16_le --sample-rate 2.4M --center 100M
 ```
 
-- **The box:** `--time T0:T1` (s), and `--freq LO:HI` (absolute Hz) or `--offset LO:HI` (from the centre). The default is the
-  whole recording. SI suffixes work (`2.4M`, `500k`).
+- **The box:** `--time T0:T1` (s; `250ms` and `40us` work too), and `--freq LO:HI` (absolute Hz, so the centre frequency must
+  be known) or `--offset LO:HI` (from the centre). The default is the whole recording. Frequencies take SI suffixes (`2.4M`,
+  `500k`). `--opt=value` works as well as `--opt value`; `--help` prints the usage.
 - **`render`** writes a PNG and prints its details (range, FFT size) as JSON.
   - **What:** a spectrogram (time downward, as in the viewer) or the box's average spectrum (`--kind spectrum`).
-  - **Options:** `--width` / `--height` (pixels), `--fft auto|N`, `--window`, `--colormap`, `--range LO:HI` (dBFS; automatic by
-    default).
+  - **Options:** `--width` / `--height` (pixels), `--fft auto|N` (a power of two; `64k` = 65536), `--window`, `--colormap`,
+    `--range LO:HI` (dBFS; automatic by default).
+  - **Output:** `--out`, or beside the recording, named for it (and for the `.npz` array drawn), its size and kind.
   - **Deterministic:** the same input and options give the same bytes.
 - **`measure`** prints JSON.
   - **The selection panel's measurements:** channel power, peak, noise floor and density, C/N, occupied bandwidth.
   - **Time / IQ's estimates:** symbol rate, CCDF / PAPR, and the x², x⁴, x⁸ carrier lines.
   - **The same numbers as the viewer,** because they come from the same functions. `--no-time-domain` skips the Time / IQ part.
-- **Metadata:** `--sample-rate`, `--center`, `--datatype` and `--member` give what a file lacks, as in the dev server.
+  - **Which samples Time / IQ uses:** a long box is cut to a window of samples. The viewer centres it on the playhead when
+    that lies inside the box; `measure` has no playhead, so it takes the box's strongest stretch unless given `--focus T` (s).
+    To match a viewer reading, give the playhead's time as `--focus`.
+  - Absolute frequencies are `null` when the recording's centre frequency is unknown; the `offset_` ones are always given.
+- **Metadata:** `--sample-rate`, `--center`, `--datatype` and `--member` give what a file lacks, as in the dev server. Notes
+  on the file (several channels, a short file) go to stderr.
 
 ## How it works
 

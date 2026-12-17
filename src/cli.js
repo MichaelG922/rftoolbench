@@ -43,26 +43,62 @@ const num = (v, what) => {
   if (!Number.isFinite(x)) throw new Error(`${what}: not a number: ${v}`);
   return m[1] === '-' ? -x : x;
 };
-const pair = (v, what) => {
+/** A time in seconds: "1.5", "1.5s", "250ms", "40us" / "40µs". ("m" alone would be mega for a frequency: refused.) */
+const seconds = (v, what) => {
+  const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(s|ms|us|µs)?\s*$/i.exec(String(v));
+  if (!m) throw new Error(`${what}: not a time (seconds, or with s / ms / us): ${v}`);
+  return +m[1] * { s: 1, ms: 1e-3, us: 1e-6, 'µs': 1e-6 }[(m[2] || 's').toLowerCase()];
+};
+const pair = (v, what, parse = num) => {
   const m = /^(.+?):(.+)$/.exec(String(v));
   if (!m) throw new Error(`${what} takes LO:HI, got ${v}`);
-  return [num(m[1], what), num(m[2], what)];
+  return [parse(m[1], what), parse(m[2], what)];
+};
+/** A whole number of pixels, written plainly. */
+const pixels = (v, what) => {
+  if (!/^\d+$/.test(String(v))) throw new Error(`${what}: a whole number of pixels, 16 to 8192: ${v}`);
+  return +v;
+};
+/** "auto", or a power of two from 16: "4096", or with k = 1024 ("64k"). */
+const fftSize = (v) => {
+  if (v === undefined || v === 'auto') return 'auto';
+  const m = /^(\d+)(k?)$/i.exec(String(v)), n = m ? +m[1] * (m[2] ? 1024 : 1) : NaN;
+  if (!(n >= 16 && n <= 262144 && (n & (n - 1)) === 0)) throw new Error(`--fft: auto, or a power of two from 16 to 262144 (k = 1024: 64k): ${v}`);
+  return n;
 };
 
 const OPTIONS = {
   '--time': 'time', '--freq': 'freq', '--offset': 'offset', '--kind': 'kind', '--width': 'width', '--height': 'height', '--fft': 'fft',
   '--window': 'window', '--colormap': 'colormap', '--range': 'range', '--out': 'out', '--sample-rate': 'sampleRate', '--center': 'centerFreq',
-  '--datatype': 'datatype', '--member': 'member',
+  '--datatype': 'datatype', '--member': 'member', '--focus': 'focus',
 };
 const FLAGS = { '--no-time-domain': 'noTimeDomain' };
+// options only one command takes
+const ONLY = {
+  render: ['kind', 'width', 'height', 'fft', 'colormap', 'range', 'out'],
+  measure: ['noTimeDomain', 'focus'],
+};
 
 function parseArgs(argv) {
-  const o = { _: [] };
+  const o = { _: [] }, given = new Set();
+  const once = (name, key) => { if (given.has(key)) throw new Error(`${name} given twice`); given.add(key); };
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (FLAGS[a]) o[FLAGS[a]] = true;
-    else if (OPTIONS[a]) { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); o[OPTIONS[a]] = argv[++i]; }
-    else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
+    let a = argv[i], value;
+    if (a === '--help' || a === '-h') { o.help = true; continue; }
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    if (eq > 0) { value = a.slice(eq + 1); a = a.slice(0, eq); }
+    if (FLAGS[a]) {
+      if (value !== undefined) throw new Error(`${a} takes no value`);
+      once(a, FLAGS[a]); o[FLAGS[a]] = true;
+    } else if (OPTIONS[a]) {
+      once(a, OPTIONS[a]);
+      if (value === undefined) {
+        if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) throw new Error(`${a} needs a value`);
+        value = argv[++i];
+      }
+      if (value === '') throw new Error(`${a} needs a value`);
+      o[OPTIONS[a]] = value;
+    } else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
     else o._.push(a);
   }
   return o;
@@ -74,8 +110,14 @@ function openRecording(o) {
   const d = formats.describe(file, { member: o.member });
   // as tools/devserver.js: the command line fills in (or overrides) the metadata
   if (o.datatype) { d.datatype = parseDatatype(o.datatype); d.sources.datatype = 'command line'; d.sampleCount = Math.floor(d.dataBytes / d.datatype.sampleBytes); }
-  if (o.sampleRate !== undefined) { d.sampleRate = num(o.sampleRate, '--sample-rate'); d.sources.sampleRate = 'command line'; }
+  if (o.sampleRate !== undefined) {
+    d.sampleRate = num(o.sampleRate, '--sample-rate');
+    if (!(d.sampleRate > 0)) throw new Error(`--sample-rate must be above 0: ${o.sampleRate}`);
+    d.sources.sampleRate = 'command line';
+  }
   if (o.centerFreq !== undefined) { d.centerFreq = num(o.centerFreq, '--center'); d.sources.centerFreq = 'command line'; }
+  // describe() shows an unknown centre as 0 Hz (baseband) with no source for it: here it is unknown
+  d.centreKnown = !!d.sources.centerFreq;
   d.missing = [!d.datatype && 'datatype', !(d.sampleRate > 0) && 'sampleRate'].filter(Boolean);
   if (d.missing.length) throw new Error(`${path.basename(file)}: unknown ${d.missing.join(' and ')} (give --${d.missing.map((m) => (m === 'sampleRate' ? 'sample-rate' : m)).join(' / --')})`);
   if (!d.sampleCount) throw new Error(`${path.basename(file)} holds no samples`);
@@ -85,36 +127,46 @@ function openRecording(o) {
 /** The box (offsets from the centre) from --time / --freq / --offset; the whole recording by default. */
 function boxOf(o, d) {
   const dur = d.sampleCount / d.sampleRate, fc = d.centerFreq || 0, half = d.sampleRate / 2;
-  let [t0, t1] = o.time ? pair(o.time, '--time') : [0, dur];
-  let [f0, f1] = o.offset ? pair(o.offset, '--offset') : o.freq ? pair(o.freq, '--freq').map((f) => f - fc) : [-half, half];
   if (o.offset && o.freq) throw new Error('give --freq or --offset, not both');
+  if (o.freq && !d.centreKnown) throw new Error('--freq is absolute, and the centre frequency is unknown: give --center, or the box as --offset');
+  let [t0, t1] = o.time ? pair(o.time, '--time', seconds) : [0, dur];
+  let [f0, f1] = o.offset ? pair(o.offset, '--offset') : o.freq ? pair(o.freq, '--freq').map((f) => f - fc) : [-half, half];
   if (!(t1 > t0)) throw new Error('--time: the end must come after the start');
   if (!(f1 > f0)) throw new Error('--freq / --offset: the high edge must be above the low one');
   t0 = Math.max(0, t0); t1 = Math.min(dur, t1); f0 = Math.max(-half, f0); f1 = Math.min(half, f1);
   if (!(t1 > t0) || !(f1 > f0)) throw new Error('the box lies outside the recording');
-  return { t0, t1, f0, f1 };
+  let focus = null;
+  if (o.focus !== undefined) {
+    focus = seconds(o.focus, '--focus');
+    if (focus < t0 || focus > t1) throw new Error(`--focus ${focus} s lies outside the box (${t0} to ${t1} s)`);
+  }
+  return { t0, t1, f0, f1, focus };
 }
 
 // ---------------------------------------------------------------- measure
 
 /** The selection panel's measurements and the Time / IQ window's estimates for a box, as the viewer computes them. */
 function measure(d, box, { window = 'hann', timeDomain: withTd = true } = {}) {
-  const view = formats.workerView(d), reader = new SampleReader(view), fc = d.centerFreq || 0;
+  const view = formats.workerView(d), reader = new SampleReader(view);
+  // absolute frequencies only with a known centre (offsets from it always)
+  const known = d.centreKnown !== false, abs = (off) => (known && off !== null ? d.centerFreq + off : null);
   try {
-    const m = measureBox(reader, view, { ...box, window });
+    const { focus, ...area } = box;
+    const m = measureBox(reader, view, { ...area, window });
     const out = {
-      recording: path.basename(d.dataPath), sample_rate_hz: d.sampleRate, center_frequency_hz: fc,
-      box: { start_s: box.t0, end_s: box.t1, low_hz: fc + box.f0, high_hz: fc + box.f1, offset_low_hz: box.f0, offset_high_hz: box.f1 },
+      recording: path.basename(d.dataPath), ...(d.member ? { member: d.member } : {}), sample_rate_hz: d.sampleRate, center_frequency_hz: known ? d.centerFreq : null,
+      box: { start_s: box.t0, end_s: box.t1, low_hz: abs(box.f0), high_hz: abs(box.f1), offset_low_hz: box.f0, offset_high_hz: box.f1 },
       measure: {
-        channel_power_dbfs: m.channelPowerDb, peak_dbfs: m.peakDb, peak_frequency_hz: fc + m.peakFreq,
+        channel_power_dbfs: m.channelPowerDb, peak_dbfs: m.peakDb, peak_frequency_hz: abs(m.peakFreq), peak_offset_hz: m.peakFreq,
         noise_floor_dbfs_per_bin: m.noiseFloorDb, noise_density_dbfs_per_hz: m.noiseDensityDbHz, cn_db: m.cnDb, peak_snr_db: m.peakSnrDb,
-        occupied_bandwidth_hz: m.obwHz, occupied_low_hz: m.obwLo === null ? null : fc + m.obwLo, occupied_high_hz: m.obwHi === null ? null : fc + m.obwHi,
+        occupied_bandwidth_hz: m.obwHz, occupied_low_hz: abs(m.obwLo), occupied_high_hz: abs(m.obwHi),
         fft_size: m.fftSize, frames: m.frames, bin_hz: m.binHz,
       },
     };
     if (withTd) {
       const { SignalMath: S } = webviewMaths();
-      const r = timeDomain(reader, view, { ...box, focus: null, window });
+      // the I/Q window: around --focus (as the viewer's playhead, when inside the box), else the box's strongest stretch
+      const r = timeDomain(reader, view, { ...area, focus: focus ?? null, window });
       const iq = { ...r.iq };
       const sym = S.estimateSymbolRate(iq), cc = S.ccdf(iq);
       const lines = {};
@@ -163,6 +215,9 @@ function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft 
   if (!['spectrogram', 'spectrum'].includes(kind)) throw new Error('--kind is spectrogram or spectrum');
   if (!(Number.isInteger(width) && width >= 16 && width <= 8192 && Number.isInteger(height) && height >= 16 && height <= 8192)) throw new Error('--width / --height: 16 to 8192 pixels');
   if (!WINDOWS.includes(window)) throw new Error(`--window: one of ${WINDOWS.join(', ')}`);
+  const { Colormaps } = webviewMaths();
+  if (kind === 'spectrogram' && !Colormaps.names.includes(colormap)) throw new Error(`--colormap: one of ${Colormaps.names.join(', ')}`);
+  if (range && !(range[1] > range[0])) throw new Error('--range: LO:HI with HI above LO (dBFS)');
   const view = formats.workerView(d), reader = new SampleReader(view);
   try {
     const rows = kind === 'spectrogram' ? Math.min(height, 4096) : 1;
@@ -174,7 +229,7 @@ function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft 
     const colOf = (x) => Math.min(p.outCols - 1, Math.max(0, Math.floor((box.f0 + ((x + 0.5) / width) * (box.f1 - box.f0) - p.freqLo) / p.colHz)));
     const cols = Array.from({ length: width }, (_, x) => colOf(x));
     if (kind === 'spectrogram') {
-      const { Colormaps } = webviewMaths(), lut = Colormaps.lut(colormap);
+      const lut = Colormaps.lut(colormap);
       for (let y = 0; y < height; y++) {
         const r = Math.min(rows - 1, Math.floor((y * rows) / height));
         for (let x = 0; x < width; x++) {
@@ -205,29 +260,40 @@ function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft 
 const USAGE = `usage:
   rftoolbench render  <recording> [--time T0:T1] [--freq LO:HI | --offset LO:HI] [--kind spectrogram|spectrum]
                       [--width 1024] [--height 512] [--fft auto|N] [--window hann] [--colormap nightfire] [--range LO:HI] [--out file.png]
-  rftoolbench measure <recording> [--time T0:T1] [--freq LO:HI | --offset LO:HI] [--window hann] [--no-time-domain]
-  recording metadata: [--sample-rate R] [--center F] [--datatype T] [--member NAME]`;
+  rftoolbench measure <recording> [--time T0:T1] [--freq LO:HI | --offset LO:HI] [--window hann] [--focus T] [--no-time-domain]
+  recording metadata: [--sample-rate R] [--center F] [--datatype T] [--member NAME]
+  times in s (or 250ms, 40us); frequencies in Hz (or 2.4M, 250k); --opt=value works too`;
 
 /** -> exit code. `io`: {stdout, stderr} writers (tests). */
 function main(argv, io = { stdout: (s) => process.stdout.write(s), stderr: (s) => process.stderr.write(s) }) {
   let o;
   try { o = parseArgs(argv); } catch (e) { io.stderr(`${e.message}\n${USAGE}\n`); return 2; }
+  if (o.help) { io.stdout(`${USAGE}\n`); return 0; }
   const cmd = o._[0];
   if (!['render', 'measure'].includes(cmd) || o._.length !== 2) { io.stderr(`${USAGE}\n`); return 2; }
+  const other = cmd === 'render' ? 'measure' : 'render', wrong = ONLY[other].find((k) => o[k] !== undefined);
+  if (wrong) {
+    const flag = Object.keys(OPTIONS).find((f) => OPTIONS[f] === wrong) || Object.keys(FLAGS).find((f) => FLAGS[f] === wrong);
+    io.stderr(`${flag} is for ${other}, not ${cmd}\n${USAGE}\n`);
+    return 2;
+  }
   try {
     const d = openRecording(o), box = boxOf(o, d);
+    for (const n of d.notes || []) io.stderr(`note: ${n}\n`);
     if (cmd === 'measure') {
       io.stdout(`${JSON.stringify(measure(d, box, { window: o.window || 'hann', timeDomain: !o.noTimeDomain }), null, 2)}\n`);
       return 0;
     }
     const r = render(d, box, {
-      kind: o.kind || 'spectrogram', width: o.width ? +o.width : 1024, height: o.height ? +o.height : 512,
-      fft: o.fft && o.fft !== 'auto' ? +o.fft : 'auto', window: o.window || 'hann', colormap: o.colormap || 'nightfire',
+      kind: o.kind || 'spectrogram', width: o.width ? pixels(o.width, '--width') : 1024, height: o.height ? pixels(o.height, '--height') : 512,
+      fft: fftSize(o.fft), window: o.window || 'hann', colormap: o.colormap || 'nightfire',
       range: o.range ? pair(o.range, '--range') : null,
     });
-    const out = o.out || `${d.dataPath.replace(/\.(sigmf-data|sigmf-meta)$/i, '')}.${r.width}x${r.height}.${o.kind || 'spectrogram'}.png`;
+    // beside the recording, named for it (and for the .npz array drawn)
+    const stem = `${d.dataPath.replace(/\.(sigmf-data|sigmf-meta)$/i, '')}${d.member ? `.${d.member.replace(/[^\w.-]+/g, '_')}` : ''}`;
+    const out = o.out || `${stem}.${r.width}x${r.height}.${o.kind || 'spectrogram'}.png`;
     fs.writeFileSync(out, r.png);
-    io.stdout(`${JSON.stringify({ png: out, width: r.width, height: r.height, range_dbfs: r.range, fft_size: r.plan.fftSize, bin_hz: r.plan.binHz, box: { start_s: box.t0, end_s: box.t1, low_hz: (d.centerFreq || 0) + box.f0, high_hz: (d.centerFreq || 0) + box.f1 } })}\n`);
+    io.stdout(`${JSON.stringify({ png: out, width: r.width, height: r.height, range_dbfs: r.range, fft_size: r.plan.fftSize, bin_hz: r.plan.binHz, box: { start_s: box.t0, end_s: box.t1, low_hz: d.centreKnown ? d.centerFreq + box.f0 : null, high_hz: d.centreKnown ? d.centerFreq + box.f1 : null, offset_low_hz: box.f0, offset_high_hz: box.f1 } })}\n`);
     return 0;
   } catch (e) { io.stderr(`${e.message}\n`); return 1; }
 }
