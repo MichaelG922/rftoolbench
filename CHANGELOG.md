@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,
+  computed by the worker pool from a temporary SigMF file (the notebook holds only a reference). **Insert Notebook Helper**
+  adds the helper as a cell; **Open in viewer** opens the full viewer. (#10)
 - **Compare With Another Recording:** its spectrum as a second trace, lined up in absolute frequency and in time (by the
   extraction's recorded origin, `core:datetime`, or an offset). It can also open beside this one with the playhead, and
   optionally the zoom, linked. Extractions now record where in their source they start (`rftoolbench:source`). (#4)

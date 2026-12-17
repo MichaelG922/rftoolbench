@@ -510,6 +510,26 @@ RF Toolbench**. In the editor, select an expression, right-click and pick **View
 - **Cleanup:** the files are removed when the debug session ends, and the folder when the window closes. Folders left by
   windows that crashed are removed at the next start.
 
+## Jupyter notebooks
+
+`show(x, fs, fc)` draws a complex array as a waterfall and spectrum below the cell, in VS Code's notebooks.
+
+- **Setup:** run **RF Toolbench: Insert Notebook Helper**. It adds the helper (`python/rftoolbench_show.py`, about 100
+  lines of NumPy) as the notebook's first cell, so it works with any kernel. Run that cell once.
+- **Use:** `show(iq, fs=2.4e6, fc=433.92e6)`. `x` can be 1-D complex, 1-D real, or (N, 2) I/Q pairs. `name=` labels it.
+- **Small notebooks:** the array is written to a cf32 SigMF file and the output holds only its name, so a notebook full of
+  waterfalls stays small. By default the file goes in a private temporary folder (named after the data, so a rerun
+  rewrites it). Pass `path=` to keep it beside the notebook.
+- **In the output:**
+  - drag across the waterfall to zoom; double-click or **Reset zoom** to see it all;
+  - the spectrum below is the view's average;
+  - **Open in viewer** opens the recording in the full IQ viewer, for everything else.
+- **Limits:**
+  - The rows are computed by the extension's worker pool, so the kernel must run on this machine. A remote kernel writes
+    where VS Code can't read, and the output says so.
+  - Temporary files don't outlive a restart: run the cell again.
+  - Only recordings written by `show()` are read: a notebook from someone else can't make the output read other files.
+
 ## How it works
 
 ```
@@ -557,6 +577,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `score` | matching at the IoU threshold exactly (constructed overlaps), one to one, totals that add up (also over random boxes); labels inserted into `.sigmf-meta` files of several layouts leaving every other byte; truth files; Score in the session; Add to truth and Save score in the editor; `rftoolbench score` and its exit code |
 | `cli` | `render` gives byte-identical PNGs with signals in the right place; `measure` equals the viewer's numbers (through the worker pool) and stored values within tolerances; errors and exit codes |
 | `debugview` | the generated Python expression run for real (NumPy) in a stand-in debug session: complex64 / complex128 / (N, 2) float and int16 pairs written as cf32, quoting (quotes, backslashes, comments, new lines), the sample rate and centre found by name, messages for other types; the command (rate offered or remembered, opened beside, updated at each stop, files removed when the session ends); stale folders |
+| `notebook` | the helper run for real (NumPy): the recording written, only a small reference in the output, pairs / real arrays, refusals; the bridge on a real worker pool (the tone in the right column, zoom, newer requests win, only the helper's recordings read); the renderer's round trip against a stand-in DOM; Insert Notebook Helper |
 | `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |

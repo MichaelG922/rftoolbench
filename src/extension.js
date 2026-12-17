@@ -7,6 +7,17 @@ const { DebugViewer } = require('./debugview');
 
 let pool = null;
 
+/** The renderer messaging for notebook outputs (when this VS Code has it). */
+function notebookParts() {
+  if (!vscode.notebooks || !vscode.notebooks.createRendererMessaging) return [];
+  const { NotebookBridge, RENDERER_ID } = require('./notebook');
+  const bridge = new NotebookBridge(pool, {
+    maxFft: () => vscode.workspace.getConfiguration('rftoolbench').get('maxFftSize', 262144),
+    open: (file) => vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(file), 'rftoolbench.iqViewer', vscode.ViewColumn.Beside),
+  });
+  return [bridge.attach(vscode.notebooks.createRendererMessaging(RENDERER_ID))];
+}
+
 function activate(context) {
   pool = new Pool(vscode.workspace.getConfiguration('rftoolbench').get('workers', 0));
   const provider = new IqEditorProvider(context, pool);
@@ -28,6 +39,9 @@ function activate(context) {
     provider,
     vscode.commands.registerCommand('rftoolbench.showFilterResponse', (uri) => filterPanel.show(uri)),
     vscode.commands.registerCommand('rftoolbench.generateSignal', (uri) => require('./synthcmd').generate(uri)),
+    // notebooks: show(x, fs, fc) outputs drawn by media/notebook-renderer.js, rows from the pool
+    ...notebookParts(),
+    vscode.commands.registerCommand('rftoolbench.insertNotebookHelper', () => require('./notebook').insertHelper(vscode)),
     // View in RF Toolbench while debugging Python
     debugViewer,
     vscode.commands.registerCommand('rftoolbench.viewDebugVariable', (arg) => debugViewer.viewVariable(arg)),
