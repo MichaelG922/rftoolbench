@@ -167,7 +167,7 @@
         },
         {
           "command": "rftoolbench.generateSignal",
-          "when": "resourceExtname == .json",
+          "when": "resourceFilename =~ /\\.recipe\\.json$/i",
           "group": "navigation@93"
         }
       ],

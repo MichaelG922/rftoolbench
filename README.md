@@ -111,7 +111,8 @@ number of samples opens with a note suggesting the datatype may be wrong.
     (unwrapped) against time. Wheel zooms, double-click shows the whole window, and samples are marked once you are zoomed in
     far enough to see them. FSK shows its tones in *Frequency*; OOK / ASK its keying in *Amplitude*.
   - **Symbol rate:** opening the window estimates it from the strongest spectral line of the power envelope |x|² (filtered
-    PSK, QAM, ASK) or of the frequency transitions |Δf| (FSK). Or type it, or drag across N symbols on the middle plot
+    PSK, QAM, ASK) or of the frequency transitions |Δf| (FSK). A signal filling under half the box is first filtered to its
+    own band, and no rate wider than that band is taken, so the box can be loose. Or type it, or drag across N symbols on the middle plot
     (N in *drag =*). *Grid* draws the symbol boundaries over the plot, aligned by maximum-energy timing; a click aligns them by
     hand.
   - **Right:** one of
@@ -365,11 +366,14 @@ reference.
 **RF Toolbench: Generate Test Signal** writes a SigMF recording from a recipe, for testing DSP code against known signals.
 
 - **Recipes:** a JSON file. Run the command with nothing open to save an example to start from.
-- **Generating:** run it with the recipe open, or right-click the recipe in the explorer.
+- **Generating:** run it with the recipe open (saved or not: an unsaved one asks where to write the recording), or
+  right-click a `*.recipe.json` file in the explorer.
 - **Output:** the recording goes beside the recipe (`bursts.recipe.json` gives `bursts.sigmf-meta` / `.sigmf-data`, or set
   `"output"`) and opens in the viewer.
 - **Overwriting:** a recording of the same name that the command did not make is never overwritten without asking.
-- **From a terminal or CI:** `node tools/synth.js recipe.json [--out base]`, or `node tools/synth.js --example`.
+- **From a terminal or CI** (in a clone of this repository: `tools/` is not in the packaged extension):
+  `node tools/synth.js recipe.json [--out base] [--force]`, or `node tools/synth.js --example`. As the command, it refuses
+  to overwrite a recording it did not make unless given `--force`.
 
 ```json
 {
@@ -388,21 +392,21 @@ reference.
   - `psk`: `order` 2 / 4 / 8;
   - `qam`: `order` 4 / 16 / 64 / 256;
   - `ook`: on / off keying.
-  - `fsk`: `order` 2 / 4 / 8, continuous phase. The tones sit ±`deviation` either side of centre (default:
-    `symbol_rate` / 2).
+  - `fsk`: `order` 2 / 4 / 8, continuous phase. The outermost tones sit ±`deviation` either side of centre (default:
+    `symbol_rate` / 2), the others evenly between, 2·`deviation` / (`order` − 1) apart.
   - **Pulses and timing:** PSK, QAM and OOK use root-raised-cosine pulses (`rolloff`, default 0.35). `timing` offsets the
     first symbol, in symbols. `phase` fixes the starting phase; otherwise it is random.
 - **Levels:**
   - `noise_dbfs` is the background noise's total power across the band (`null` for none).
   - A signal's `snr_db` is its power over the noise in its own bandwidth: the symbol rate (PSK, QAM, FSK, OOK), the sweep (a
     chirp), the band (noise), or the whole band (a tone).
-  - `power_dbfs` sets a level directly instead.
+  - `power_dbfs` sets a level directly instead: at most +20 (0 is full scale; above it a `ci16_le` file clips).
 - **Truth:**
   - each signal becomes a SigMF annotation (shown as a band in the viewer);
   - its `rftoolbench:truth` holds the true parameters: type, order, symbol rate, frequency, timing, SNR and power;
   - the recipe itself is kept in the global `rftoolbench:recipe`.
-- **Repeatable:** the same recipe and `seed` give byte-identical files. Each signal has its own random stream, so adding a
-  signal leaves the others as they were.
+- **Repeatable:** the same recipe and `seed` give byte-identical files. Each signal has its own random stream (seeded by its
+  place in the list), so appending a signal leaves the others as they were; inserting one earlier changes those after it.
 - **Datatypes:** `cf32_le`, or `ci16_le` (full scale = 1.0; values that clip are counted and reported).
 - **Errors:** unknown fields and impossible values (a signal outside the band, a burst past the end) are refused, with the
   reason.

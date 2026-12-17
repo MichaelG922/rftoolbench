@@ -5,18 +5,29 @@ const fs = require('fs');
 const path = require('path');
 const synth = require('./synth');
 
-const RECORDER = 'RF Toolbench: Generate Test Signal';
+const { RECORDER } = synth;
 
 /** The recipe to use: the file given (explorer), or the active editor's JSON when it is one; null if neither.
  *  -> {recipe, file} (throws on bad JSON). */
+/** A parsed JSON value that is a recipe: an object with a "signals" list or a "sample_rate". */
+const isRecipe = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && (Array.isArray(v.signals) || 'sample_rate' in v);
+
+/** The recipe to generate from: `uri` (the explorer's file; its editor's text if it is open, saved or not), else the active
+ *  editor's JSON (an untitled one too). -> {recipe, file (null: not saved to disk)} or null. */
 function findRecipe(uri) {
-  const ed = vscode.window.activeTextEditor;
-  if (uri && uri.fsPath && !(ed && String(ed.document.uri) === String(uri))) return { recipe: JSON.parse(fs.readFileSync(uri.fsPath, 'utf8')), file: uri.fsPath };
-  if (ed && /\.json$/i.test(ed.document.fileName)) {
+  if (uri && uri.fsPath) {
+    const open = (vscode.workspace.textDocuments || []).find((d) => String(d.uri) === String(uri));
+    const text = open ? open.getText() : fs.readFileSync(uri.fsPath, 'utf8');
     let recipe;
-    try { recipe = JSON.parse(ed.document.getText()); } catch (e) { if (uri) throw new Error(`${path.basename(ed.document.fileName)}: ${e.message}`); return null; }
-    if (recipe && typeof recipe === 'object' && Array.isArray(recipe.signals)) return { recipe, file: ed.document.uri.scheme === 'file' ? ed.document.fileName : null };
-    if (uri) throw new Error(`${path.basename(ed.document.fileName)} is not a recipe (it has no "signals" list)`);
+    try { recipe = JSON.parse(text); } catch (e) { throw new Error(`${path.basename(uri.fsPath)}: ${e.message}`); }
+    if (!isRecipe(recipe)) throw new Error(`${path.basename(uri.fsPath)} is not a recipe (no "signals" list or "sample_rate")`);
+    return { recipe, file: uri.fsPath };
+  }
+  const ed = vscode.window.activeTextEditor;
+  if (ed && (ed.document.languageId === 'json' || ed.document.languageId === 'jsonc' || /\.json$/i.test(ed.document.fileName))) {
+    let recipe;
+    try { recipe = JSON.parse(ed.document.getText()); } catch { return null; }
+    if (isRecipe(recipe)) return { recipe, file: ed.document.uri.scheme === 'file' && !ed.document.isUntitled ? ed.document.fileName : null };
   }
   return null;
 }
@@ -35,15 +46,10 @@ async function generate(uri) {
       base = pick.fsPath.replace(/\.sigmf(-meta|-data)?$/i, '');
     } else base = synth.outputBase(found.file, recipe);
   } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: recipe: ${e.message}`); return; }
-  // never overwrite a recording this command did not make
-  const meta = `${base}.sigmf-meta`;
-  if (fs.existsSync(meta) || fs.existsSync(`${base}.sigmf-data`)) {
-    let ours = false;
-    try { ours = JSON.parse(fs.readFileSync(meta, 'utf8')).global['core:recorder'] === RECORDER; } catch { /* not ours */ }
-    if (!ours) {
-      const go = await vscode.window.showWarningMessage(`RF Toolbench: ${path.basename(base)}.sigmf-meta / -data exist and were not generated here. Overwrite them?`, { modal: true }, 'Overwrite');
-      if (!go) return;
-    }
+  // never overwrite a recording this command did not make without asking
+  if (!synth.isOurs(base)) {
+    const go = await vscode.window.showWarningMessage(`RF Toolbench: ${path.basename(base)}.sigmf-meta / -data exist and were not generated here. Overwrite them?`, { modal: true }, 'Overwrite');
+    if (!go) return;
   }
   let result;
   try {

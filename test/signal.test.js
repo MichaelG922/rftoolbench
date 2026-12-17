@@ -275,3 +275,50 @@ test('estimateSymbolRate needs enough samples and symbols', () => {
   const tone = psk(4, 4800, 0, 2048); // 2048 samples: 205 symbols, plenty
   assert.ok(Math.abs(S.estimateSymbolRate(tone).rate - 4800) < 100);
 });
+
+// The whole path the Time / IQ window takes: a generated recording, the box's time-domain extraction, then the estimator.
+// Cases the estimator once got wrong (a tight box folded the line at the symbol rate; a wide box drowned FSK in noise; a tone
+// gave the noise's band edge as a "symbol rate").
+test('symbol rate through the box extraction: tight and wide boxes, and a tone with no rate', () => {
+  const os = require('os');
+  const synth = require('../src/synth');
+  const { describe: describeFile, workerView } = require('../src/iq/formats');
+  const { SampleReader } = require('../src/iq/reader');
+  const { timeDomain } = require('../src/dsp/analysis');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rftb-rate-'));
+  const FS = 1e6;
+  const estimate = (sig, margin, i) => {
+    const recipe = { sample_rate: FS, duration: 0.3, seed: 1, noise_dbfs: -40, signals: [{ start: 0.02, duration: 0.25, ...sig }] };
+    const base = path.join(dir, `r${i}`);
+    synth.writeRecording(recipe, base);
+    const [lo, hi] = synth.occupied(synth.normalise(recipe).signals[0], synth.normalise(recipe));
+    const w = ((hi - lo) * margin) / 2;
+    const desc = describeFile(`${base}.sigmf-meta`), reader = new SampleReader(workerView(desc));
+    try {
+      const td = timeDomain(reader, workerView(desc), { t0: 0.02, t1: 0.27, f0: Math.max(-FS / 2, lo - w), f1: Math.min(FS / 2, hi + w), focus: null });
+      return S.estimateSymbolRate(td.iq);
+    } finally { reader.close(); }
+  };
+  try {
+    const cases = [
+      [{ type: 'psk', order: 2, symbol_rate: 17325, rolloff: 0.35, snr_db: 14, frequency: -23126 }, 0],
+      [{ type: 'qam', order: 4, symbol_rate: 17483, rolloff: 0.2, snr_db: 19, frequency: -21716 }, 0],
+      [{ type: 'fsk', order: 8, symbol_rate: 6110, deviation: 1528, snr_db: 22, frequency: -171461 }, 2],
+      [{ type: 'ook', symbol_rate: 1961, rolloff: 0.35, snr_db: 18, frequency: -195541 }, 2],
+    ];
+    cases.forEach(([sig, margin], i) => {
+      const e = estimate(sig, margin, i);
+      assert.ok(e && Math.abs(e.rate - sig.symbol_rate) / sig.symbol_rate < 0.01, `${sig.type} ${sig.symbol_rate} Bd, margin ${margin}: got ${e && e.rate}`);
+    });
+    for (const [bw, i] of [[2e3, 10], [20e3, 11], [200e3, 12]]) {
+      const recipe = { sample_rate: FS, duration: 0.3, seed: 3, noise_dbfs: -40, signals: [{ type: 'tone', frequency: 100e3, snr_db: 25 }] };
+      const base = path.join(dir, `t${i}`);
+      synth.writeRecording(recipe, base);
+      const desc = describeFile(`${base}.sigmf-meta`), reader = new SampleReader(workerView(desc));
+      try {
+        const td = timeDomain(reader, workerView(desc), { t0: 0.02, t1: 0.27, f0: 100e3 - bw / 2, f1: 100e3 + bw / 2, focus: null });
+        assert.strictEqual(S.estimateSymbolRate(td.iq), null, `a tone in a ${bw} Hz box has no symbol rate`);
+      } finally { reader.close(); }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

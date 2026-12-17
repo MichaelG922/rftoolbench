@@ -66,14 +66,20 @@
    *  window and the mean removed (so DC does not swamp the lines). -> {kind, freqs: Float64Array (Hz, ascending), db: Float32Array,
    *  binHz, peak: {freq, db, prominence (dB over the median)} | null}. env / fsk are real, so only 0..rate/2 is returned and the
    *  lowest bins (below minHz, default 4 bins) are skipped for the peak; x^n are complex and cover -rate/2..rate/2. */
-  function lineSpectrum(iq, kind, { maxFft = 65536, minHz = null } = {}) {
+  function lineSpectrum(iq, kind, { maxFft = 65536, minHz = null, maxHz = null } = {}) {
     const { i: I, q: Q, rate } = iq, n = I.length;
     if (!KINDS[kind]) throw new Error(`unknown line spectrum ${kind}`);
     const re = new Float64Array(n), im = new Float64Array(n);
     if (kind === 'env') for (let k = 0; k < n; k++) re[k] = I[k] * I[k] + Q[k] * Q[k];
     else if (kind === 'fsk') {
-      const { freq } = derived(iq);
-      for (let k = 1; k < n; k++) re[k] = Math.abs(freq[k] - freq[k - 1]);
+      // the instantaneous frequency (Hz) as derived() gives it: the angle of x[k] conj(x[k-1]); then its steps
+      const toHz = rate / TAU;
+      let prev = 0;
+      for (let k = 1; k < n; k++) {
+        const f = Math.atan2(Q[k] * I[k - 1] - I[k] * Q[k - 1], I[k] * I[k - 1] + Q[k] * Q[k - 1]) * toHz;
+        if (k > 1) re[k] = Math.abs(f - prev);
+        prev = f;
+      }
     } else {
       const p = +kind.slice(1);
       let peak = 1e-30;
@@ -93,16 +99,19 @@
     // (|Δf| is judged against the sample rate: frequency steps under 1e-4 of it are rounding, not transitions)
     const flat = kind === 'fsk' ? Math.sqrt(ms) < 1e-4 * rate : vr / n <= 1e-7 * Math.max(ms, 1e-30);
 
-    const N = Math.max(16, Math.min(prevPow2(maxFft), prevPow2(n)));
+    // a window shorter than the largest FFT: all of it, zero-padded up to a power of two (cutting it down to one would throw
+    // away up to half the symbols, and with them the line); a longer one: averaged segments
+    const N = Math.max(16, Math.min(prevPow2(maxFft), n <= prevPow2(maxFft) ? 2 ** Math.ceil(Math.log2(Math.max(1, n))) : prevPow2(n)));
     const segs = Math.max(1, Math.floor(n / N));
     const acc = new Float64Array(N), sr = new Float64Array(N), si = new Float64Array(N);
     const w = new Float64Array(N);
     for (let k = 0; k < N; k++) w[k] = 0.5 - 0.5 * Math.cos((TAU * k) / N);
     for (let s = 0; s < segs; s++) {
       const o = segs === 1 ? Math.max(0, Math.floor((n - N) / 2)) : Math.floor((s * (n - N)) / Math.max(1, segs - 1));
+      const len = Math.min(N, n), ww = len === N ? w : hann(len); // a short window: the taper over its own length
       for (let k = 0; k < N; k++) {
         const j = o + k;
-        sr[k] = j < n ? re[j] * w[k] : 0; si[k] = j < n ? im[j] * w[k] : 0;
+        sr[k] = k < len ? re[j] * ww[k] : 0; si[k] = k < len ? im[j] * ww[k] : 0;
       }
       fft(sr, si);
       for (let k = 0; k < N; k++) acc[k] += sr[k] * sr[k] + si[k] * si[k];
@@ -118,8 +127,13 @@
     // the line: the strongest bin; for env / fsk the lowest local maximum within 6 dB of it instead, since a train of sharp
     // transitions puts nearly equal lines at every harmonic of the symbol rate and the fundamental is the one wanted
     const skip = real ? Math.max(4, Math.ceil((minHz || 0) / binHz)) : 0;
+    const top = maxHz ? Math.min(count, Math.floor(maxHz / binHz) + 1) : count; // lines searched below maxHz only
     let best = -1;
-    for (let j = skip; j < count; j++) if (best < 0 || db[j] > db[best]) best = j;
+    for (let j = skip; j < top; j++) if (best < 0 || db[j] > db[best]) best = j;
+    const W = 16, side = (a, b) => { const v = Array.from(db.slice(Math.max(skip, a), Math.min(count, b))).filter(Number.isFinite).sort((x, y) => x - y); return v.length >= W / 2 ? v[v.length >> 1] : Infinity; };
+    // a band edge (the box filter's, or the edge of noise mixed with a tone in |x|^2) is a step: one side well over the other.
+    // A line stands over both.
+    const isStep = (j) => { const l = side(j - W - 2, j - 2), r = side(j + 3, j + W + 3); return Number.isFinite(l) && Number.isFinite(r) && Math.abs(l - r) > 10 && db[j] - Math.min(l, r) < Math.abs(l - r) + 6; };
     if (real && best >= 0) {
       for (let j = skip + 1; j < best; j++) {
         if (db[j] >= db[best] - 6 && db[j] >= db[j - 1] && db[j] >= db[j + 1]) { best = j; break; }
@@ -127,18 +141,18 @@
     }
     let peak = null, fallback = false;
     const half = Math.max(32, count >> 6);
-    if (real && best >= 0 && !flat && db[best] - localMedian(db, best, half, 2, (k) => Number.isFinite(db[k]), skip) < 15) {
+    if (real && best >= 0 && !flat && (db[best] - localMedian(db, best, half, 2, (k) => Number.isFinite(db[k]), skip) < 15 || isStep(best))) {
+      const was = best;
       // the strongest bin is a broad hump, not a line (on / off keying's envelope: the data pattern piles up at low
       // frequencies): take the narrow line standing furthest over its surroundings, if one stands 15 dB clear (noise alone
       // puts a bin that far over its median about once in 10^9)
-      const W = 16, side = (a, b) => { const v = Array.from(db.slice(Math.max(skip, a), Math.min(count, b))).filter(Number.isFinite).sort((x, y) => x - y); return v.length >= W / 2 ? v[v.length >> 1] : Infinity; };
       // over the floor interpolated between its sides (a line on a slope), and at least 6 dB over each side (not a band edge)
       const stand = (j) => {
         const l = side(j - W - 2, j - 2), r = side(j + 3, j + W + 3);
-        return db[j] - Math.max(l, r) < 6 ? -Infinity : db[j] - (l + r) / 2;
+        return db[j] - Math.max(l, r) < 6 || isStep(j) ? -Infinity : db[j] - (l + r) / 2;
       };
       let line = -1, lineStand = -Infinity;
-      for (let j = skip + 1; j < count - 1; j++) {
+      for (let j = skip + 1; j < top - 1; j++) {
         if (!(db[j] >= db[j - 1] && db[j] >= db[j + 1])) continue;
         const st = stand(j);
         if (st >= 15 && st > lineStand) { line = j; lineStand = st; }
@@ -148,7 +162,7 @@
         for (let j = skip + 1; j < line; j++) if (db[j] >= db[j - 1] && db[j] >= db[j + 1] && stand(j) >= Math.max(15, lineStand - 6)) { line = j; break; }
         best = line;
         fallback = true;
-      }
+      } else if (isStep(was)) best = -1; // only an edge: no line
     }
     if (best >= 0 && !flat) {
       const median = localMedian(db, best, half, 2, (k) => Number.isFinite(db[k]), skip);
@@ -180,29 +194,124 @@
 
   /** The symbol rate as the most prominent line of the env and fsk spectra. -> {rate, kind, prominence} or null when neither line
    *  stands at least `minProminence` dB over its spectrum's median (no periodic symbol structure found). */
+  const plain = ({ rate, kind, prominence }) => ({ rate, kind, prominence });
   function estimateSymbolRate(iq, { minProminence = 10, maxFft = 65536 } = {}) {
     const n = iq.i.length, found = [];
     if (n < 256) return null; // too short for a spectrum line to mean anything
+    // |x|^2 and Δf have twice the bandwidth of x: at an I/Q rate just over the signal's width (a tight box) the line at the
+    // symbol rate would fold back to rate - Rs, so work at twice the rate
+    // a signal filling little of a wide box: its band alone (the noise around it would swamp |Δf| and |x|^2)
+    const band = signalBand(iq), iq2 = upsample2(narrowToSignal(iq, band));
     for (const kind of ['env', 'fsk']) {
-      const s = lineSpectrum(iq, kind, { maxFft });
+      // a symbol rate is at most the signal's width (with room: a measured width runs short at low SNR). A tone's width is a
+      // bin or two, so nothing it shows (the noise's own edges in |x|^2) can pass for one.
+      const s = lineSpectrum(iq2, kind, { maxFft: 2 * maxFft, maxHz: Math.min(iq.rate, band ? 1.5 * band.width + 2 * band.binHz : Infinity) });
       // at least 8 symbols in the window: fewer make a "line" out of the window's own length
-      if (s.peak && s.peak.prominence >= minProminence && (n * s.peak.freq) / iq.rate >= 8 && (!s.peak.fallback || repeats(iq, kind, s.peak.freq, maxFft))) {
-        found.push({ rate: s.peak.freq, kind, prominence: s.peak.prominence });
+      if (s.peak && s.peak.prominence >= minProminence && (n * s.peak.freq) / iq.rate >= 8 && ((!s.peak.fallback && s.peak.prominence >= 15) || repeats(iq2, kind, s.peak.freq, 2 * maxFft))) {
+        found.push({ rate: s.peak.freq, kind, prominence: s.peak.prominence, fallback: !!s.peak.fallback });
       }
     }
     if (!found.length) return null;
-    found.sort((a, b) => b.prominence - a.prominence);
+    // a line that is the spectrum's own peak before one picked out of a hump-less spectrum (the fallback), then the more
+    // prominent: a constant envelope's |x|^2 is flat but for filter ripple, which the fallback can take for a line
+    found.sort((a, b) => a.fallback - b.fallback || b.prominence - a.prominence);
     // both lines found, one a whole multiple of the other: the lower is the symbol rate, the higher its harmonic (an FSK
     // burst's envelope, band-limited, can ripple at 4x its baud more prominently than its transitions show the baud itself)
     if (found.length === 2) {
       const [hi, lo] = found[0].rate > found[1].rate ? found : [found[1], found[0]], k = Math.round(hi.rate / lo.rate);
-      if (k >= 2 && Math.abs(hi.rate / lo.rate - k) < 0.01 * k) return lo;
+      if (k >= 2 && Math.abs(hi.rate / lo.rate - k) < 0.01 * k) return plain(lo);
     }
-    return found[0];
+    return plain(found[0]);
   }
 
   /** The median of a[k] for k within `half` of `at` (not counting `at` +- `gap`), over entries ok(k) accepts: the floor a peak is
    *  measured against. A median over the whole spectrum would sink with empty, out-of-band bins and make any bump look prominent. */
+  /** The band around x's strongest part where its spectrum stands 6 dB over the noise (the median in-box bin of averaged
+   *  spectra of up to 256 points): {centre, width, binHz} in Hz. Null when the signal fills most of the box (no noise to measure
+   *  against), nothing stands out, or the window is short. */
+  function signalBand(iq) {
+    const n = iq.i.length, N = Math.min(256, prevPow2(n / 4)); // at least four segments to average
+    if (N < 32) return null;
+    const segs = Math.min(256, Math.floor(n / N)), acc = new Float64Array(N), re = new Float64Array(N), im = new Float64Array(N), w = hann(N);
+    for (let s = 0; s < segs; s++) {
+      const o = Math.floor((s * (n - N)) / Math.max(1, segs - 1));
+      for (let k = 0; k < N; k++) { re[k] = iq.i[o + k] * w[k]; im[k] = iq.q[o + k] * w[k]; }
+      fft(re, im);
+      for (let k = 0; k < N; k++) acc[k] += re[k] * re[k] + im[k] * im[k];
+    }
+    const p = Array.from({ length: N }, (_, j) => acc[(j + N / 2) % N]); // ascending frequency
+    // the box's own bins (the window also holds the box filter's stopband either side, far quieter than any noise in the box)
+    const inBox = (j) => !(iq.bandwidth > 0) || Math.abs((j - N / 2) * (iq.rate / N)) <= iq.bandwidth / 2;
+    const box = p.filter((_, j) => inBox(j)).sort((a, b) => a - b);
+    if (box.length < N / 16) return null;
+    // the noise: the box's median bin, when the signal fills under half the box. When it fills more (a tight box) the median
+    // is the signal itself, standing well over the box's quietest tenth (the signal's own skirts): nothing to narrow then.
+    const floor = box[box.length >> 1];
+    if (floor > 4 * box[Math.floor(0.1 * box.length)]) return null;
+    let top = 0;
+    for (let j = 1; j < N; j++) if (p[j] > p[top]) top = j;
+    if (!(p[top] > 4 * floor)) return null;
+    let lo = top, hi = top;
+    // the band: out from the strongest bin while it stands over the noise (gaps of up to 3 bins bridged: FSK's tones)
+    for (let gap = 0, j = top - 1; j >= 0 && gap <= 3; j--) { if (p[j] > 4 * floor) { lo = j; gap = 0; } else gap++; }
+    for (let gap = 0, j = top + 1; j < N && gap <= 3; j++) { if (p[j] > 4 * floor) { hi = j; gap = 0; } else gap++; }
+    const binHz = iq.rate / N;
+    return { centre: ((lo + hi) / 2 - N / 2) * binHz, width: (hi - lo + 1) * binHz, binHz };
+  }
+
+  /** x kept to its band (signalBand), widened by a quarter and tapered, when that is under half the box (iq.bandwidth, else
+   *  the rate); x itself otherwise. */
+  function narrowToSignal(iq, band) {
+    const n = iq.i.length;
+    if (!band) return iq;
+    const centre = band.centre, half = (band.width * 1.25) / 2 + band.binHz;
+    if (2 * half >= 0.5 * (iq.bandwidth > 0 ? iq.bandwidth : iq.rate)) return iq; // fills much of the box: leave it
+    // the filter: the whole window's transform, kept within centre +- half, with a raised-cosine edge one eighth as wide
+    const M = 2 ** Math.ceil(Math.log2(n)), R = new Float64Array(M), I = new Float64Array(M);
+    for (let k = 0; k < n; k++) { R[k] = iq.i[k]; I[k] = iq.q[k]; }
+    fft(R, I);
+    const edge = half / 4;
+    for (let k = 0; k < M; k++) {
+      const f = (k < M / 2 ? k : k - M) * (iq.rate / M), d = Math.abs(f - centre);
+      const g = d <= half ? 1 : d >= half + edge ? 0 : 0.5 + 0.5 * Math.cos((Math.PI * (d - half)) / edge);
+      R[k] *= g; I[k] *= -g; // conjugated: the inverse as a forward transform
+    }
+    fft(R, I);
+    const oi = new Float32Array(n), oq = new Float32Array(n);
+    for (let k = 0; k < n; k++) { oi[k] = R[k] / M; oq[k] = -I[k] / M; }
+    return { ...iq, i: oi, q: oq };
+  }
+
+  /** x at twice its rate (zeros between the samples, then a half-band low-pass: a 4-term Blackman-Harris windowed sinc of 95
+   *  taps, flat to 0.4 of the old rate and over 90 dB down from 0.6). */
+  function upsample2(iq) {
+    const n = iq.i.length, L = 95, h = new Float64Array(L), c = (L - 1) / 2;
+    for (let k = 0; k < L; k++) {
+      const x = k - c, sinc = x === 0 ? 1 : Math.sin((Math.PI * x) / 2) / ((Math.PI * x) / 2), t = (TAU * k) / (L - 1);
+      h[k] = sinc * (0.35875 - 0.48829 * Math.cos(t) + 0.14128 * Math.cos(2 * t) - 0.01168 * Math.cos(3 * t));
+    }
+    // output sample m: the sum over input samples j of x[j] h[m - 2j + c]; only where the filter lies wholly over the input
+    // (the ends, partly over nothing, would ramp). Even and odd outputs each use every other tap (two polyphase branches).
+    const xi = Float32Array.from(iq.i), xq = Float32Array.from(iq.q);
+    const m0 = c, m1 = 2 * (n - 1) - c, len = Math.max(0, m1 - m0 + 1);
+    const I = new Float32Array(len), Q = new Float32Array(len);
+    for (let phase = 0; phase < 2; phase++) {
+      // outputs m = 2a + phase use taps t = m - 2j + c of parity (phase + c) % 2, for j from a - T + 1 .. a + ... : as a list
+      const taps = [], offs = [];
+      for (let t = (phase + c) % 2; t < L; t += 2) { taps.push(h[t]); offs.push((phase + c - t) / 2); } // j = a + offs
+      const g = Float64Array.from(taps), d = Int32Array.from(offs), T = g.length;
+      for (let m = m0 + ((m0 - phase) % 2 === 0 ? 0 : 1); m <= m1; m += 2) {
+        const a = (m - phase) / 2;
+        let si = 0, sq = 0;
+        for (let k = 0; k < T; k++) { const x = a + d[k]; si += xi[x] * g[k]; sq += xq[x] * g[k]; }
+        I[m - m0] = si; Q[m - m0] = sq;
+      }
+    }
+    return { ...iq, i: I, q: Q, rate: 2 * iq.rate, n: len };
+  }
+
+  function hann(n) { const w = new Float64Array(n); for (let k = 0; k < n; k++) w[k] = 0.5 - 0.5 * Math.cos((TAU * k) / n); return w; }
+
   function localMedian(a, at, half, gap = 2, ok = (k) => Number.isFinite(a[k]), from = 0) {
     const v = [];
     for (let k = Math.max(from, at - half); k <= Math.min(a.length - 1, at + half); k++) if (Math.abs(k - at) > gap && ok(k)) v.push(a[k]);

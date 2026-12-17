@@ -120,3 +120,13 @@ test('the packaged extension leaves out tests and tools, and every webview scrip
   for (const p of ['test/**', 'tools/**', 'dist/**']) assert.ok(ignore.includes(p), p);
   for (const f of ['media/viewer.js', 'media/panels.js', 'media/colormaps.js', 'media/signal.js']) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }), f);
 });
+
+test('Generate Test Signal: in the explorer menu for *.recipe.json only', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  const entry = pkg.contributes.menus['explorer/context'].find((m) => m.command === 'rftoolbench.generateSignal');
+  const re = /^resourceFilename =~ \/(.*)\/(\w*)$/.exec(entry.when);
+  assert.ok(re, entry.when);
+  const matches = (name) => new RegExp(re[1], re[2]).test(name);
+  assert.ok(matches('bursts.recipe.json') && matches('B.RECIPE.JSON'));
+  assert.ok(!matches('package.json') && !matches('tsconfig.json') && !matches('x.recipe.json.bak'));
+});

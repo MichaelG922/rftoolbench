@@ -49,8 +49,12 @@
   extraction refusals, the worker pool, the viewer session protocol, and package / page consistency.
 
 ### Changed
-- Time / IQ's symbol-rate estimate finds the line of band-limited on / off keying, which a broad low-frequency hump used
-  to hide. A candidate line must appear in both halves of the window, which also cut false alarms on noise. (#6)
+- **Time / IQ's symbol-rate estimate is more reliable** (measured on 240 generated PSK / QAM / FSK / OOK bursts, within 1 %:
+  tight boxes 51 → 92 %, boxes twice the signal's width 58 → 92 %, five times 60 → 97 %). It works at twice the box's rate
+  (|x|² and |Δf| are twice as wide as x, so a tight box folded the line), filters a signal filling little of the box to its
+  own band, uses the whole window rather than a power of two of it, and finds the line of band-limited on / off keying
+  that a broad low-frequency hump used to hide. It takes no rate wider than the signal, and no filter's band edge for a
+  line, so a tone no longer gives one. (#6)
 - **Listen keeps up with high-rate recordings:** the box is decimated in stages (short, wide-transition filters first, the same
   final filter as before) and the mixer uses a table instead of a running oscillator. A 250 ms audio chunk from a 20 Msps
   recording took ~500–650 ms; now ~170–280 ms per worker, with three chunks in flight. Extraction's mixer is faster too.

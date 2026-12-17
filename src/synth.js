@@ -44,6 +44,7 @@ const EXAMPLE = {
 
 // ---------------------------------------------------------------- recipe
 
+const RECORDER = 'RF Toolbench: Generate Test Signal';
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
 /** The recipe checked, with defaults filled in; throws naming the first problem. */
@@ -57,11 +58,13 @@ function normalise(recipe) {
   };
   if (!(isNum(r.sample_rate) && r.sample_rate > 0)) throw new Error('sample_rate must be a positive number (Hz)');
   if (!(isNum(r.duration) && r.duration > 0)) throw new Error('duration must be a positive number (s)');
+  if (Math.round(r.duration * r.sample_rate) < 16) throw new Error(`duration: ${Math.round(r.duration * r.sample_rate)} samples at this sample rate; at least 16`);
   if (Math.round(r.duration * r.sample_rate) > MAX_SAMPLES) throw new Error(`${Math.round(r.duration * r.sample_rate)} samples: at most ${MAX_SAMPLES}`);
   if (!isNum(r.center_frequency)) throw new Error('center_frequency must be a number (Hz)');
   if (!(Number.isInteger(r.seed) && r.seed >= 0 && r.seed < 2 ** 32)) throw new Error('seed must be a whole number from 0 to 2^32 - 1');
   if (r.noise_dbfs !== null && !isNum(r.noise_dbfs)) throw new Error('noise_dbfs must be a number (dBFS) or null for no noise');
   if (!DATATYPES.includes(r.datatype)) throw new Error(`datatype must be one of ${DATATYPES.join(', ')}`);
+  if (typeof r.description !== 'string') throw new Error('description must be text');
   if (!Array.isArray(r.signals)) throw new Error('signals must be a list');
   r.signals = r.signals.map((s, k) => signal(s, k, r));
   return r;
@@ -80,9 +83,11 @@ function signal(s, k, r) {
   if (!isNum(o.start) || o.start < 0 || !isNum(o.duration) || o.duration <= 0 || o.start + o.duration > r.duration + 1e-12) {
     throw new Error(`${where}: start and duration must fall within the recording (0 to ${r.duration} s)`);
   }
+  if (Math.round((o.start + o.duration) * r.sample_rate) - Math.round(o.start * r.sample_rate) < 1) throw new Error(`${where}: shorter than one sample (${o.duration} s at ${r.sample_rate} samples per second)`);
+  if (s.label !== undefined && typeof s.label !== 'string') throw new Error(`${where}: label must be text`);
   if ((s.snr_db === undefined) === (s.power_dbfs === undefined)) throw new Error(`${where}: give snr_db or power_dbfs (one of them)`);
   if (s.snr_db !== undefined && (!isNum(s.snr_db) || r.noise_dbfs === null)) throw new Error(`${where}: snr_db needs a number and noise (noise_dbfs)`);
-  if (s.power_dbfs !== undefined && !isNum(s.power_dbfs)) throw new Error(`${where}: power_dbfs must be a number`);
+  if (s.power_dbfs !== undefined && !(isNum(s.power_dbfs) && s.power_dbfs <= 20)) throw new Error(`${where}: power_dbfs must be a number, at most 20 (0 is full scale; above it clips a ci16_le file)`);
   if (o.phase !== null && !isNum(o.phase)) throw new Error(`${where}: phase must be a number (rad)`);
   const needRate = ['psk', 'qam', 'fsk', 'ook'].includes(s.type);
   if (needRate) {
@@ -107,7 +112,7 @@ function signal(s, k, r) {
   if (s.type === 'noise') { o.bandwidth = s.bandwidth ?? r.sample_rate / 10; if (!(isNum(o.bandwidth) && o.bandwidth > 0 && o.bandwidth <= r.sample_rate)) throw new Error(`${where}: bandwidth must be positive, at most the sample rate`); }
   o.noiseBandwidth = noiseBandwidth(o, r);
   const [lo, hi] = occupied(o, r);
-  if (lo < -nyq || hi > nyq) throw new Error(`${where}: occupies ${lo} to ${hi} Hz, outside ±${nyq} (move it or lower its rate)`);
+  if (lo <= -nyq || hi >= nyq) throw new Error(`${where}: occupies ${lo} to ${hi} Hz, outside ±${nyq} (move it or lower its rate)`);
   return o;
 }
 
@@ -306,7 +311,7 @@ function sigmfMeta(rendered) {
     global: {
       'core:datatype': r.datatype, 'core:sample_rate': r.sample_rate, 'core:version': '1.0.0',
       'core:description': r.description || `RF Toolbench test signal (${r.signals.length} signals, seed ${r.seed})`,
-      'core:recorder': 'RF Toolbench: Generate Test Signal',
+      'core:recorder': RECORDER,
       ...(r.noise_dbfs !== null ? { 'rftoolbench:noise_dbfs': r.noise_dbfs } : {}),
       'rftoolbench:recipe': { ...r, signals: r.signals.map(({ noiseBandwidth, ...s }) => s) },
     },
@@ -346,12 +351,20 @@ function writeRecording(recipe, base) {
   const { data, clipped } = sigmfData(rendered);
   const meta = sigmfMeta(rendered);
   const metaPath = `${base}.sigmf-meta`, dataPath = `${base}.sigmf-data`;
+  fs.mkdirSync(path.dirname(base), { recursive: true });
   fs.writeFileSync(dataPath, data);
-  fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+  try { fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`); } catch (e) { fs.rmSync(dataPath, { force: true }); throw e; }
   return { meta: metaPath, data: dataPath, clipped, recipe: rendered.recipe };
 }
 
-module.exports = { normalise, render, sigmfMeta, sigmfData, writeRecording, outputBase, rng, rrc, occupied, EXAMPLE, TYPES };
+/** Whether the recording at `base` may be written over: there is none, or this generator made it (core:recorder). */
+function isOurs(base) {
+  const meta = `${base}.sigmf-meta`;
+  if (!fs.existsSync(meta) && !fs.existsSync(`${base}.sigmf-data`)) return true;
+  try { return JSON.parse(fs.readFileSync(meta, 'utf8')).global['core:recorder'] === RECORDER; } catch { return false; }
+}
+
+module.exports = { RECORDER, isOurs, normalise, render, sigmfMeta, sigmfData, writeRecording, outputBase, rng, rrc, occupied, EXAMPLE, TYPES };
 
 /** Renders on a worker thread (the extension host stays responsive). -> writeRecording's result. */
 function writeRecordingAsync(recipe, base) {

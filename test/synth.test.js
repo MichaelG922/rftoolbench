@@ -152,7 +152,28 @@ test('recipes: typos and impossible values are refused with what is wrong', () =
   bad({ seed: -1 }, /seed/);
   bad({ datatype: 'cu8' }, /datatype must be one of/);
   bad({ duration: 1e9 }, /at most/);
+  bad({ duration: 1e-5 }, /at least 16/);
+  bad({ description: 5 }, /description must be text/);
+  bad({ signals: [{ type: 'tone', snr_db: 10, label: 7 }] }, /label must be text/);
+  bad({ signals: [{ type: 'tone', snr_db: 10, start: 0.1, duration: 1e-8 }] }, /shorter than one sample/);
+  bad({ signals: [{ type: 'tone', power_dbfs: 1000 }] }, /power_dbfs/);
+  // a band ending exactly at the Nyquist edge is outside it
+  bad({ signals: [{ type: 'noise', bandwidth: 200e3, frequency: 400e3, snr_db: 10 }] }, /outside ±500000/);
+  S.normalise({ signals: [{ type: 'tone', power_dbfs: 6 }], noise_dbfs: null });
   S.normalise(S.EXAMPLE);
+});
+
+test('writeRecording: makes the output folder; a failed metadata write leaves no data file behind', () => {
+  const dir = tmpdir(), r = { duration: 0.01, signals: [{ type: 'tone', snr_db: 10 }] };
+  const out = S.writeRecording(r, path.join(dir, 'new', 'deeper', 'x'));
+  assert.ok(fs.existsSync(out.meta) && fs.existsSync(out.data));
+  fs.mkdirSync(path.join(dir, 'y.sigmf-meta')); // the metadata's name taken by a folder: its write fails
+  assert.throws(() => S.writeRecording(r, path.join(dir, 'y')));
+  assert.ok(!fs.existsSync(path.join(dir, 'y.sigmf-data')));
+  // ours or not: nothing there, or written here, is ours; anything else is not
+  assert.ok(S.isOurs(path.join(dir, 'none')) && S.isOurs(path.join(dir, 'new', 'deeper', 'x')));
+  fs.writeFileSync(path.join(dir, 'z.sigmf-data'), '');
+  assert.ok(!S.isOurs(path.join(dir, 'z')));
 });
 
 test('outputBase: beside the recipe, or its "output"', () => {
@@ -192,6 +213,25 @@ test('the command: a recipe from the explorer or the open editor, written beside
   stub.vscode.window.activeTextEditor = { document: { uri: stub.vscode.Uri.file(path.join(dir, 'x.json')), fileName: path.join(dir, 'x.json'), getText: () => '{"signals": [{"type": "tone", "snr": 3}]}' } };
   await cmd.generate();
   assert.ok(/unknown field "snr"/.test(stub.log.error[0]), stub.log.error[0]);
+  // an untitled editor: asked where to save
+  stub.vscode.window.activeTextEditor = { document: { uri: { scheme: 'untitled', toString: () => 'untitled:1' }, isUntitled: true, languageId: 'json', fileName: 'Untitled-1', getText: () => '{"duration": 0.02, "signals": [{"type": "tone", "snr_db": 10}]}' } };
+  const saved = path.join(dir, 'picked.sigmf-meta');
+  stub.vscode.window.showSaveDialog = async () => stub.vscode.Uri.file(saved);
+  await cmd.generate();
+  assert.ok(fs.existsSync(saved) && fs.existsSync(path.join(dir, 'picked.sigmf-data')));
+  // the explorer's file, open with unsaved changes: the editor's text
+  const dirty = path.join(dir, 'dirty.recipe.json');
+  fs.writeFileSync(dirty, '{"signals": []}');
+  stub.vscode.workspace.textDocuments = [{ uri: stub.vscode.Uri.file(dirty), getText: () => '{"duration": 0.02, "signals": [{"type": "tone", "snr_db": 10, "label": "unsaved"}]}' }];
+  await cmd.generate(stub.vscode.Uri.file(dirty));
+  assert.ok(/unsaved/.test(fs.readFileSync(path.join(dir, 'dirty.sigmf-meta'), 'utf8')));
+  stub.vscode.workspace.textDocuments = [];
+  // a JSON file that is not a recipe: said so
+  const other = path.join(dir, 'package.json');
+  fs.writeFileSync(other, '{"name": "x"}');
+  const errors = stub.log.error.length;
+  await cmd.generate(stub.vscode.Uri.file(other));
+  assert.ok(/not a recipe/.test(stub.log.error[errors]), stub.log.error[errors]);
   // nothing to generate from: offers the example
   stub.vscode.window.activeTextEditor = undefined;
   stub.answers.info.push(undefined);
@@ -208,6 +248,22 @@ test('tools/synth.js: writes beside the recipe or to --out; prints the example',
   fs.writeFileSync(recipe, JSON.stringify(small));
   const out = execFileSync(process.execPath, [cli, recipe, '--out', path.join(dir, 'o.sigmf-meta')], { encoding: 'utf8' });
   assert.deepStrictEqual(out.trim().split('\n'), [path.join(dir, 'o.sigmf-meta'), path.join(dir, 'o.sigmf-data')]);
+  // --out before the recipe; into a folder not there yet
+  const nested = path.join(dir, 'sub', 'p');
+  execFileSync(process.execPath, [cli, '--out', nested, recipe], { encoding: 'utf8' });
+  assert.ok(fs.existsSync(`${nested}.sigmf-data`));
+  const fails = (args, re) => assert.throws(() => execFileSync(process.execPath, [cli, ...args], { stdio: 'pipe' }), (e) => re.test(String(e.stderr)));
+  fails([recipe, '--out'], /--out needs a file name/);
+  fails([recipe, '--out', '--force'], /--out needs a file name/);
+  fails([recipe, '--bogus'], /unknown option --bogus/);
+  fails([recipe, recipe], /one recipe at a time/);
+  // someone else's recording: refused without --force
+  const theirs = path.join(dir, 'theirs');
+  fs.writeFileSync(`${theirs}.sigmf-meta`, JSON.stringify({ global: { 'core:recorder': 'a receiver' } }));
+  fails([recipe, '--out', theirs], /give --force/);
+  assert.ok(/a receiver/.test(fs.readFileSync(`${theirs}.sigmf-meta`, 'utf8')));
+  execFileSync(process.execPath, [cli, recipe, '--out', theirs, '--force'], { stdio: 'pipe' });
+  assert.ok(!/a receiver/.test(fs.readFileSync(`${theirs}.sigmf-meta`, 'utf8')));
   fs.writeFileSync(recipe, '{"signals": [{"type": "nope"}]}');
   assert.throws(() => execFileSync(process.execPath, [cli, recipe], { stdio: 'pipe' }), /type must be one of/);
 });

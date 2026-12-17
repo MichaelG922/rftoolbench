@@ -154,7 +154,7 @@ function timeDomain(reader, desc, req) {
   for (let m = 0; m < outN; m++) { I[m] = yr[m] / L; Q[m] = -yi[m] / L; }
   return {
     power: { t0: (s0 + hop / 2) / fs, dt: hop / fs, db: trace },
-    iq: { t0: a / fs, rate: (fs * M) / L, i: I, q: Q, n: outN, inputSamples: n, fullBox: n >= span },
+    iq: { t0: a / fs, rate: (fs * M) / L, i: I, q: Q, n: outN, inputSamples: n, fullBox: n >= span, bandwidth: req.f1 - req.f0 },
   };
 }
 
