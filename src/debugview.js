@@ -13,7 +13,8 @@ const os = require('os');
 const path = require('path');
 
 const PYTHON_TYPES = ['python', 'debugpy'];
-/** Variable names taken as the sample rate / centre frequency, in this order (locals before globals). */
+/** Variable names taken as the sample rate / centre frequency, in this order (locals before globals in plain Python; debugpy
+ *  evaluates in one merged namespace, where a local only wins over a global of the same name). */
 const RATE_NAMES = ['fs', 'Fs', 'FS', 'sample_rate', 'samp_rate', 'sampling_rate', 'sample_rate_hz', 'sr', 'rate'];
 // ("freq" is not one: it is as often a tone's frequency as a centre)
 const CENTRE_NAMES = ['fc', 'Fc', 'center_freq', 'centre_freq', 'center_frequency', 'center_frequency_hz', 'f_center'];
@@ -282,12 +283,11 @@ class DebugViewer {
   /** The focused stack frame changed. For a session without a tracker (it began before this extension was active), a newly
    *  paused thread's top frame is the only sign of a stop: rewrite the watched arrays then. Tracked sessions use 'stopped'. */
   onStackItem(item) {
+    // every change to a paused frame (debugpy reuses frame ids from stop to stop, so they tell no stop from the last): picking
+    // another frame by hand rewrites too, which is harmless
     if (!item || item.frameId === undefined || !item.session || this.tracked.has(item.session.id)) return;
     const list = this.watches.get(item.session.id);
     if (!list || !list.size) return;
-    const key = `${item.threadId}:${item.frameId}`;
-    if (this.lastItem === key) return;
-    this.lastItem = key;
     this.onStopped(item.session, item.threadId);
   }
 

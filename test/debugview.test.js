@@ -272,6 +272,12 @@ test('a session begun before the extension was active (no tracker): updates at e
   viewer.onStackItem({ session: sess, threadId: 1, frameId: 4 });
   for (let i = 0; i < 100 && fs.readFileSync(`${out}.sigmf-data`).equals(first); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(!fs.readFileSync(`${out}.sigmf-data`).equals(first), 'updated');
+  // the next stop reuses the frame id (debugpy does): still rewritten
+  const second = fs.readFileSync(`${out}.sigmf-data`);
+  sess.top = 6;
+  viewer.onStackItem({ session: sess, threadId: 1, frameId: 4 });
+  for (let i = 0; i < 100 && fs.readFileSync(`${out}.sigmf-data`).equals(second); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!fs.readFileSync(`${out}.sigmf-data`).equals(second), 'updated again at a stop with the same frame id');
   // a tracked session: its 'stopped' events do it, the focused frame does not (no double writes)
   viewer.trackerFactory().createDebugAdapterTracker(sess);
   const n = sess.requests.length;

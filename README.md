@@ -493,7 +493,7 @@ RF Toolbench**. In the editor, select an expression, right-click and pick **View
   - A masked array is viewed as its data: the mask is dropped.
 - **Sample rate:**
   - It is asked for, offered from a number (not a flag) above 0 in a variable named like `fs`, `sample_rate`, `samp_rate`,
-    `sampling_rate`, `sr` or `rate` (locals before globals). Write `M` for mega: a lower-case `m` is refused.
+    `sampling_rate`, `sr` or `rate` (in that order; a local wins over a global of the same name). Write `M` for mega: a lower-case `m` is refused.
   - Once given, it is remembered for that expression.
   - A variable like `fc` or `center_freq` sets the centre frequency.
 - **How it works:**
