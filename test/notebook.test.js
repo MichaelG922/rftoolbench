@@ -61,7 +61,7 @@ r = show(np.ones(64), 1e3).ref
 print(json.dumps([p['samples'], r['samples']]))
 `, tmp));
   assert.deepStrictEqual(kinds, [64, 64]);
-  for (const [expr, re] of [['np.ones((3, 4, 5))', /1-D complex array/], ['np.ones(4, complex)', /at least 16 samples/], ['np.ones(64, complex), 0', /must be above 0/]]) {
+  for (const [expr, re] of [['np.ones((3, 4, 5))', /1-D complex array/], ['np.ones(4, complex)', /at least 16 samples/], ['np.ones(64, complex), 0', /finite number above 0/]]) {
     assert.throws(() => py(`import numpy as np\nfrom rftoolbench_show import show\nshow(${expr.includes(', 0') ? expr : `${expr}, 1e3`})`, tmp), re);
   }
 });
@@ -73,13 +73,16 @@ test('the bridge: rows for a view through the worker pool; zoom; only the helper
   const bridge = new nb.NotebookBridge(pool, { maxFft: () => 65536, open: async (f) => { opened.push(f); } });
   let r = await bridge.handle({ type: 'view', file: ref.file, output: 'o1', reqId: 1, rows: 64, cols: 512 });
   assert.strictEqual(r.type, 'view', r.error);
+  r.mean = decode(r.mean);
   assert.deepStrictEqual([r.reqId, r.output, r.plan.rows, r.mean.length], [1, 'o1', 64, 64 * r.plan.outCols]);
   assert.deepStrictEqual([r.info.sampleRate, r.info.centerFreq, r.info.samples], [2.4e6, 433.92e6, 100000]);
   // the tone's column is the strongest
   const colOf = (f) => Math.floor((f - r.plan.freqLo) / r.plan.colHz);
   const row = r.mean.slice(0, r.plan.outCols), top = row.indexOf(Math.max(...row));
   assert.ok(Math.abs(top - colOf(300e3)) <= 1, `strongest column ${top}, tone at ${colOf(300e3)}`);
-  assert.ok(JSON.stringify(r).length < 2e6);
+  // the largest view the bridge allows is a few MB, not tens
+  const big = await bridge.handle({ type: 'view', file: ref.file, output: 'o1', reqId: 'big', rows: 1e6, cols: 1e6 });
+  assert.ok(big.plan.rows <= 512 && JSON.stringify(big).length < 3e6, `${big.plan.rows} rows, ${JSON.stringify(big).length} bytes`);
   // a zoomed view: the plan follows
   r = await bridge.handle({ type: 'view', file: ref.file, output: 'o1', reqId: 2, rows: 32, cols: 256, t0: 0.01, t1: 0.02, f0: 250e3, f1: 350e3 });
   assert.ok(r.plan.t0 === 0.01 && r.plan.t1 === 0.02 && r.plan.f0 === 250e3 && r.plan.f1 === 350e3, JSON.stringify(r.plan));
@@ -87,12 +90,31 @@ test('the bridge: rows for a view through the worker pool; zoom; only the helper
   const other = path.join(tmp, 'other.sigmf-meta');
   fs.writeFileSync(other, JSON.stringify({ global: { 'core:datatype': 'cf32_le', 'core:sample_rate': 1e3 }, captures: [{ 'core:sample_start': 0 }] }));
   fs.writeFileSync(other.replace('-meta', '-data'), Buffer.alloc(800));
-  for (const [file, re] of [[other, /not written by rftoolbench show/], ['rel.sigmf-meta', /not a recording from rftoolbench show/], ['/etc/passwd', /not a recording from/], [path.join(tmp, 'gone.sigmf-meta'), /is gone .* run the cell again/]]) {
+  // a forged tag with its data a link to another file; metadata that is a link to a secret (its contents never echoed); a pipe
+  const forged = path.join(tmp, 'forged.sigmf-meta'), secret = path.join(tmp, 'secret.txt');
+  fs.writeFileSync(secret, 'API_KEY=hunter2');
+  fs.writeFileSync(forged, JSON.stringify({ global: { 'core:datatype': 'cf32_le', 'core:sample_rate': 1e3, 'core:recorder': nb.RECORDER }, captures: [{ 'core:sample_start': 0 }] }));
+  fs.symlinkSync(secret, forged.replace('-meta', '-data'));
+  const linked = path.join(tmp, 'linked.sigmf-meta');
+  fs.symlinkSync(secret, linked);
+  fs.writeFileSync(linked.replace('-meta', '-data'), Buffer.alloc(800));
+  const pipe = path.join(tmp, 'pipe.sigmf-meta');
+  const fifo = spawnSync('mkfifo', [pipe]).status === 0;
+  for (const [file, re] of [[other, /not written by rftoolbench show/], ['rel.sigmf-meta', /not a recording from rftoolbench show/], ['/etc/passwd', /not a recording from/], [path.join(tmp, 'gone.sigmf-meta'), /is gone: run the cell again .*another machine/],
+    [forged, /forged\.sigmf-meta was not written by/], [linked, /^linked\.sigmf-meta was not written by rftoolbench show\(\)$/], ...(fifo ? [[pipe, /not written by/]] : [])]) {
     r = await bridge.handle({ type: 'view', file, output: 'o2', reqId: 9 });
     assert.strictEqual(r.type, 'error');
     assert.match(r.error, re, file);
     assert.strictEqual(r.output, 'o2');
+    assert.ok(!r.error.includes('hunter2') && !r.error.includes('API_KEY'), r.error);
   }
+  // views outside the recording or inside out: refused; partly outside: clamped, and the reply says what it shows
+  for (const v of [{ f0: 5e6, f1: 6e6 }, { f0: 1e5, f1: -1e5 }, { t0: 0.03, t1: 0.01 }, { t0: 5, t1: 6 }]) {
+    r = await bridge.handle({ type: 'view', file: ref.file, output: 'o2', reqId: 10, ...v });
+    assert.match(r.error, /that view is empty/, JSON.stringify(v));
+  }
+  r = await bridge.handle({ type: 'view', file: ref.file, output: 'o2', reqId: 11, f0: -9e9, f1: 9e9, t0: -1, t1: 99, rows: NaN, cols: 'x' });
+  assert.deepStrictEqual([r.plan.f0, r.plan.f1, r.plan.t0, r.plan.t1, r.plan.rows], [-1.2e6, 1.2e6, 0, 100000 / 2.4e6, 256]);
   // open in the viewer: only the helper's files
   assert.strictEqual(await bridge.handle({ type: 'open', file: ref.file }), null);
   assert.deepStrictEqual(opened, [ref.file]);
@@ -105,12 +127,61 @@ test('the bridge: rows for a view through the worker pool; zoom; only the helper
   assert.strictEqual(a, null);
   assert.strictEqual(b.reqId, 'b');
   assert.strictEqual(await bridge.handle({ type: 'nonsense' }), null);
+  // pool channels: a few kept (least recently used given back), released on dispose; the viewers' channels never run out
+  for (let i = 0; i < 300; i++) assert.strictEqual((await bridge.handle({ type: 'view', file: ref.file, output: `many${i}`, reqId: i, rows: 4, cols: 16 })).type, 'view');
+  assert.ok(bridge.channels.size <= nb.NotebookBridge.MAX_CHANNELS);
+  for (const k of [...bridge.channels.keys()]) await bridge.handle({ type: 'dispose', output: k });
+  assert.strictEqual(bridge.channels.size, 0);
+  const viewers = Array.from({ length: 200 }, () => pool.allocChannel());
+  viewers.forEach((c) => pool.releaseChannel(c));
   // attach: replies go back to the editor the message came from
   const sent = [];
   let listener;
   bridge.attach({ onDidReceiveMessage: (fn) => { listener = fn; return { dispose() {} }; }, postMessage: (m, ed) => sent.push([m, ed]) });
   await listener({ editor: 'E', message: { type: 'view', file: other, output: 'o4', reqId: 3 } });
   assert.deepStrictEqual([sent[0][0].type, sent[0][1]], ['error', 'E']);
+});
+
+const decode = (b64) => { const b = Buffer.from(b64, 'base64'); return Array.from({ length: b.length / 2 }, (_, k) => { const v = b.readInt16LE(2 * k); return v === -32768 ? null : v / 100; }); };
+
+test('the helper: non-finite rates, odd paths and masked arrays; path= recordings readable as usual; old temporary files go', { skip }, () => {
+  const tmp = tmpdir();
+  const fails = (args, re) => assert.throws(() => py(`import numpy as np\nfrom rftoolbench_show import show\nshow(np.ones(64, complex), ${args})`, tmp), re, args);
+  fails('float("inf")', /finite number above 0/);
+  fails('float("nan")', /finite number above 0/);
+  fails('1e3, fc=float("nan")', /fc .* finite/);
+  fails('1e3, fc=float("inf")', /fc .* finite/);
+  for (const p of ["''", "'.'", "'sub/'", "'..'"]) fails(`1e3, path=${p}`, /path= names the recording/);
+  const out = JSON.parse(py(`
+import json, os, warnings, numpy as np
+from rftoolbench_show import show
+os.chdir(${JSON.stringify(tmp)})
+os.environ['HOME'] = ${JSON.stringify(tmp)}
+a = show(np.ones(64, complex), np.float32(1e3), fc=np.int64(5), path='~/home.sigmf-meta').ref
+b = show(np.ones(64, complex), 1e3, path=b'bytes').ref
+with warnings.catch_warnings(record=True) as w:
+    warnings.simplefilter('always')
+    m = np.ma.masked_array(np.ones(64, complex), mask=[True] + [False] * 63)
+    c = show(m, 1e3, path='masked').ref
+x = np.ones(128, np.complex64)[::2]
+d = show(x, 1e3, path='strided').ref
+print(json.dumps([a['file'], a['center_frequency'], b['file'], len(w), d['samples'], oct(os.stat(d['file']).st_mode & 0o777)]))
+`, tmp));
+  assert.deepStrictEqual(out.slice(0, 5), [path.join(tmp, 'home.sigmf-meta'), 5, path.join(tmp, 'bytes.sigmf-meta'), 1, 64]);
+  assert.notStrictEqual(out[5], '0o600', 'a recording kept with path= is readable as any other file');
+  const mb = fs.readFileSync(path.join(tmp, 'masked.sigmf-data')), masked = [0, 1, 2, 3].map((k) => mb.readFloatLE(4 * k));
+  assert.deepStrictEqual(masked, [0, 0, 1, 0]);
+  // a recording not shown for a week is removed when the next is shown
+  const folder = path.dirname(shownTone(tmp).ref.file), stale = path.join(folder, 'stale.sigmf-data');
+  fs.writeFileSync(stale, 'x');
+  fs.utimesSync(stale, new Date(Date.now() - 8 * 86400e3), new Date(Date.now() - 8 * 86400e3));
+  shownTone(tmp, 200e3);
+  assert.ok(!fs.existsSync(stale));
+});
+
+test('the bridge: replies carry dB as compact base64 int16', () => {
+  const vals = new Float32Array([-12.345, NaN, 0, 400, -400]);
+  assert.deepStrictEqual(decode(nb.encodeDb(vals)), [-12.35, null, 0, 327.67, -327.67]);
 });
 
 /** A minimal stand-in DOM: elements with style, children, text and canvases with a 2-D context that records nothing. */
@@ -120,7 +191,8 @@ function fakeDom() {
     append(...c) { this.children.push(...c); }, appendChild(c) { this.children.push(c); return c; },
     getContext: () => ({ createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, strokeRect() {} }),
   });
-  return { createElement: el };
+  const listeners = new Set();
+  return { createElement: el, addEventListener: (t, fn) => listeners.add(fn), removeEventListener: (t, fn) => listeners.delete(fn), listeners };
 }
 
 test('the renderer: asks for the view, draws the reply, shows errors, ignores stale replies; zoom and spectrum maths', async () => {
@@ -147,7 +219,8 @@ test('the renderer: asks for the view, draws the reply, shows errors, ignores st
   assert.deepStrictEqual([req.type, req.file, req.output, req.cols, req.rows], ['view', '/tmp/x.sigmf-meta', 'cell1', 400, 280]);
   const info = element.children[0].children[0].children[0];
   assert.match(info.textContent, /computing/);
-  const reply = { type: 'view', reqId: req.reqId, output: 'cell1', info: { sampleRate: 1e6, centerFreq: 1e8, duration: 1e-4, samples: 100, name: 'x' }, plan: { t0: 0, t1: 1e-4, rows: 2, outCols: 2, freqLo: -5e5, colHz: 5e5, fftSize: 64, f0: -5e5, f1: 5e5 }, mean: [-50, -10, -50, -10] };
+  const reply = { type: 'view', reqId: req.reqId, output: 'cell1', info: { sampleRate: 1e6, centerFreq: 1e8, duration: 1e-4, samples: 100 }, plan: { t0: 0, t1: 1e-4, rows: 2, outCols: 2, freqLo: -5e5, colHz: 5e5, fftSize: 64, f0: -5e5, f1: 5e5 }, mean: nb.encodeDb(new Float32Array([-50, -10, -50, -10])) };
+  assert.deepStrictEqual(R.decodeDb(reply.mean), [-50, -10, -50, -10]);
   deliver({ ...reply, reqId: 'old' }); // a stale reply
   assert.match(info.textContent, /computing/);
   deliver(reply);
@@ -159,7 +232,24 @@ test('the renderer: asks for the view, draws the reply, shows errors, ignores st
   reset.onclick();
   open.onclick();
   assert.deepStrictEqual(posted.slice(1).map((m) => m.type), ['view', 'open']);
+  // a drag let go outside the canvas does not zoom at the next mouseup on it
+  const wf = element.children[0].children[1];
+  wf.clientWidth = 400;
+  wf.onmousedown({ offsetX: 10, offsetY: 10 });
+  for (const fn of document.listeners) fn();
+  const before = posted.length;
+  wf.onmouseup({ offsetX: 300, offsetY: 200 });
+  assert.strictEqual(posted.length, before, 'no zoom');
+  // the output goes: the extension is told, the page listener removed
   r.disposeOutputItem('cell1');
+  assert.deepStrictEqual(posted[posted.length - 1], { type: 'dispose', output: 'cell1' });
+  assert.strictEqual(document.listeners.size, 0);
+  // no messaging (another notebook host): the text only, no empty canvases
+  const bare = await R.activate({});
+  const e2 = document.createElement('div');
+  bare.renderOutputItem({ id: 'c2', json: () => ({ file: '/tmp/y.sigmf-meta', name: 'y' }) }, e2);
+  assert.match(e2.children[0].children[0].children[0].textContent, /open the notebook in VS Code/);
+  assert.strictEqual(e2.children[0].children[1].style.display, 'none');
   delete globalThis.document; delete globalThis.window;
 });
 

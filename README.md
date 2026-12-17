@@ -525,10 +525,12 @@ RF Toolbench**. In the editor, select an expression, right-click and pick **View
   - the spectrum below is the view's average;
   - **Open in viewer** opens the recording in the full IQ viewer, for everything else.
 - **Limits:**
-  - The rows are computed by the extension's worker pool, so the kernel must run on this machine. A remote kernel writes
-    where VS Code can't read, and the output says so.
-  - Temporary files don't outlive a restart: run the cell again.
-  - Only recordings written by `show()` are read: a notebook from someone else can't make the output read other files.
+  - The rows are computed by the extension's worker pool, so the kernel must run on this machine. With a remote kernel
+    the file is not found here, and the output says to run the cell again (which will not help).
+  - Temporary files don't outlive a restart: run the cell again. Ones not shown for a week are removed.
+  - An output only names a file, and the extension reads only plain `.sigmf-meta` / `.sigmf-data` pairs tagged as
+    written by `show()` (no links, pipes or devices), never echoing their contents in errors. The tag is a sanity check,
+    not a guarantee: a notebook and recording from someone else can still have a waterfall of their own data drawn.
 
 ## How it works
 

@@ -5,3 +5,5 @@ test/**
 tools/**
 ROADMAP.md
 *.vsix
+**/__pycache__/**
+**/*.pyc

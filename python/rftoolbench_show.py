@@ -10,8 +10,11 @@ pool; "Open in viewer" opens it in the full IQ viewer.
 """
 import hashlib
 import json
+import math
 import os
 import tempfile
+import time
+import warnings
 
 import numpy as np
 
@@ -25,15 +28,29 @@ def _folder():
     st = os.lstat(d)
     if os.path.islink(d) or (hasattr(os, 'getuid') and (st.st_uid != os.getuid() or st.st_mode & 0o077)):
         raise RuntimeError('%s is not private to you: remove it, or pass path=' % d)
+    # recordings not shown for a week go
+    cutoff = time.time() - 7 * 86400
+    for n in os.listdir(d):
+        f = os.path.join(d, n)
+        try:
+            if os.path.isfile(f) and os.path.getmtime(f) < cutoff:
+                os.unlink(f)
+        except OSError:
+            pass
     return d
 
 
-def _put(final, data):
-    """Writes `data` (bytes) to `final` through a new temporary file, replaced whole."""
+def _put(final, data, shared=False):
+    """Writes `data` (bytes-like) to `final` through a new temporary file, replaced whole. shared: readable as an ordinary
+    file would be (mkstemp makes it private)."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(final), prefix='.rftb-')
     try:
         with os.fdopen(fd, 'wb') as f:
             f.write(data)
+        if shared:
+            mask = os.umask(0)
+            os.umask(mask)
+            os.chmod(tmp, 0o666 & ~mask)
         os.replace(tmp, final)
     except BaseException:
         try:
@@ -63,13 +80,17 @@ def show(x, fs, fc=None, name=None, path=None):
     """Writes x (1-D complex, or (N, 2) real I/Q pairs) at sample rate fs (and centre fc, Hz) as cf32 SigMF, and returns an
     object that renders as a waterfall in VS Code. path: where to keep the recording (a base name; '.sigmf-meta' / '-data'
     are added); by default a temporary file named after the data."""
+    if isinstance(x, np.ma.MaskedArray):
+        if np.ma.is_masked(x):
+            warnings.warn('show(): a masked array: its masked samples are shown as 0')
+        x = x.filled(0)
     a = np.asarray(x)
     if a.ndim == 2 and a.shape[1] == 2 and a.dtype.kind in 'fiu':
         z = np.empty(a.shape[0], dtype=np.complex64)
         z.real = a[:, 0]
         z.imag = a[:, 1]
     elif a.dtype.kind == 'c' and a.squeeze().ndim == 1:
-        z = a.squeeze().astype(np.complex64)
+        z = a.squeeze().astype(np.complex64, copy=False)
     elif a.dtype.kind in 'fiu' and a.ndim == 1:
         z = a.astype(np.complex64)
     else:
@@ -77,26 +98,33 @@ def show(x, fs, fc=None, name=None, path=None):
     if z.size < 16:
         raise ValueError('show() needs at least 16 samples; got %d' % z.size)
     fs = float(fs)
-    if not fs > 0:
-        raise ValueError('fs (the sample rate) must be above 0')
+    if not (math.isfinite(fs) and fs > 0):
+        raise ValueError('fs (the sample rate) must be a finite number above 0')
     fc = None if fc is None else float(fc)
-    data = z.tobytes()
+    if fc is not None and not math.isfinite(fc):
+        raise ValueError('fc (the centre frequency) must be a finite number, or None')
+    z = np.ascontiguousarray(z)
+    data = memoryview(z).cast('B')  # the samples' bytes, not copied
     if path is None:
-        digest = hashlib.sha1(data + json.dumps([fs, fc]).encode()).hexdigest()[:16]
-        base = os.path.join(_folder(), digest)
+        h = hashlib.sha1(data)
+        h.update(json.dumps([fs, fc]).encode())
+        base = os.path.join(_folder(), h.hexdigest()[:16])
     else:
-        base = os.path.abspath(os.fspath(path))
+        p = os.path.expanduser(os.fsdecode(os.fspath(path)))
         for ext in ('.sigmf-meta', '.sigmf-data'):
-            if base.endswith(ext):
-                base = base[:-len(ext)]
-        os.makedirs(os.path.dirname(base) or '.', exist_ok=True)
+            if p.endswith(ext):
+                p = p[:-len(ext)]
+        if not p or p.endswith(('/', os.sep)) or os.path.basename(p) in ('', '.', '..'):
+            raise ValueError('path= names the recording (a file name, without a trailing /); got %r' % (path,))
+        base = os.path.abspath(p)
+        os.makedirs(os.path.dirname(base), exist_ok=True)
     meta = {
         'global': {'core:datatype': 'cf32_le', 'core:sample_rate': fs, 'core:version': '1.0.0', 'core:recorder': RECORDER,
                    'core:description': name or 'rftoolbench show()'},
         'captures': [dict({'core:sample_start': 0}, **({} if fc is None else {'core:frequency': fc}))],
         'annotations': [],
     }
-    _put(base + '.sigmf-data', data)
-    _put(base + '.sigmf-meta', json.dumps(meta, indent=2).encode())
+    _put(base + '.sigmf-data', data, shared=path is not None)
+    _put(base + '.sigmf-meta', json.dumps(meta, indent=2, allow_nan=False).encode(), shared=path is not None)
     return Shown({'file': base + '.sigmf-meta', 'name': name or os.path.basename(base), 'samples': int(z.size),
                   'sample_rate': fs, 'center_frequency': fc, 'version': 1})

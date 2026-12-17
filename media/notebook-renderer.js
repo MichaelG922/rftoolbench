@@ -18,6 +18,17 @@ export function zoomed(plan, x0, y0, x1, y1, w, h) {
   return { f0: fAt(Math.min(x0, x1)), f1: fAt(Math.max(x0, x1)), t0: tAt(Math.min(y0, y1)), t1: tAt(Math.max(y0, y1)) };
 }
 
+/** The bridge's dB values (base64 little-endian int16, hundredths of a dB; -32768: none) -> [dB or null]. */
+export function decodeDb(b64) {
+  const bin = atob(b64), out = new Array(bin.length >> 1);
+  for (let k = 0; k < out.length; k++) {
+    let v = bin.charCodeAt(2 * k) | (bin.charCodeAt(2 * k + 1) << 8);
+    if (v & 0x8000) v -= 0x10000;
+    out[k] = v === -32768 ? null : v / 100;
+  }
+  return out;
+}
+
 /** The average spectrum (dB) of `rows` rows of `cols` dB values: the mean power of each column over the rows that have it. */
 export function spectrumOf(mean, rows, cols) {
   const out = new Float64Array(cols);
@@ -70,8 +81,14 @@ export async function activate(ctx) {
       wf.style.height = `${WATERFALL_H}px`; sp.style.height = `${SPECTRUM_H}px`; wf.style.cursor = 'crosshair';
       root.append(bar, wf, sp, note);
       element.appendChild(root);
-      if (!ctx.postMessage) { info.textContent = `${ref.name}: open the notebook in VS Code with RF Toolbench to see it (${ref.file})`; return; }
+      if (!ctx.postMessage) {
+        wf.style.display = sp.style.display = 'none';
+        info.textContent = `${ref.name}: open the notebook in VS Code with RF Toolbench to see it (${ref.file})`;
+        return;
+      }
       const id = item.id;
+      const old = outputs.get(id);
+      if (old && old.unhookOnly) old.unhookOnly();
       let view = null, last = null;
       const state = { reqId: null };
       const request = () => {
@@ -83,6 +100,7 @@ export async function activate(ctx) {
       button('Reset zoom', () => { view = null; request(); });
       button('Open in viewer', () => ctx.postMessage({ type: 'open', file: ref.file, output: id }));
       const draw = (m) => {
+        if (typeof m.mean === 'string') m = { ...m, mean: decodeDb(m.mean) };
         last = m;
         const { plan, info: rec } = m, cols = plan.outCols, rows = plan.rows, dpr = window.devicePixelRatio || 1;
         const [lo, hi] = colourRange(m.mean);
@@ -110,12 +128,14 @@ export async function activate(ctx) {
         for (let x = 0; x < W; x++) { const v = s[colAt(x)], y = Number.isFinite(v) ? ((shi - v) / (shi - slo)) * (SH - 1) : SH; x ? h.lineTo(x, y) : h.moveTo(x, y); }
         h.stroke();
         const fc = rec.centerFreq;
-        info.textContent = `${rec.name}: ${fmtT(plan.t0)} – ${fmtT(plan.t1)}, ${fmtHz(fc + plan.f0)} – ${fmtHz(fc + plan.f1)} · ${rec.samples.toLocaleString()} samples at ${fmtHz(rec.sampleRate).replace('Hz', 'sps')} · FFT ${plan.fftSize}`;
+        info.textContent = `${ref.name}: ${fmtT(plan.t0)} – ${fmtT(plan.t1)}, ${fmtHz(fc + plan.f0)} – ${fmtHz(fc + plan.f1)} · ${rec.samples.toLocaleString()} samples at ${fmtHz(rec.sampleRate).replace('Hz', 'sps')} · FFT ${plan.fftSize}`;
         note.textContent = 'Drag across the waterfall to zoom; double-click to see it all.';
       };
       outputs.set(id, {
         get reqId() { return state.reqId; },
         draw, fail: (error) => { info.textContent = `${ref.name}: ${error}`; },
+        dispose: () => { if (state.unhook) state.unhook(); ctx.postMessage({ type: 'dispose', output: id }); },
+        unhookOnly: () => { if (state.unhook) state.unhook(); },
       });
       // zoom by dragging; the drag shown as a box
       let from = null;
@@ -134,8 +154,14 @@ export async function activate(ctx) {
         if (z) { view = z; request(); } else draw(last);
       };
       wf.ondblclick = () => { view = null; request(); };
+      // a drag let go outside the canvas is over
+      const drop = () => { if (from) { from = null; if (last) draw(last); } };
+      if (typeof document.addEventListener === 'function') { document.addEventListener('mouseup', drop); state.unhook = () => document.removeEventListener('mouseup', drop); }
       request();
     },
-    disposeOutputItem(id) { if (id === undefined) outputs.clear(); else outputs.delete(id); },
+    disposeOutputItem(id) {
+      // the extension gives back what it kept for these outputs
+      for (const [k, o] of [...outputs]) if (id === undefined || k === id) { o.dispose(); outputs.delete(k); }
+    },
   };
 }
