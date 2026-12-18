@@ -23,10 +23,13 @@ const notOurs = (file) => new Error(`${path.basename(file)} was not written by r
  *  absent in outputs from older helpers), or gone (temporary files do not outlive a restart). */
 function missing(file, host) {
   const here = os.hostname();
-  if (typeof host === 'string' && host && host.toLowerCase() !== here.toLowerCase()) {
-    return new Error(`${path.basename(file)} is on the kernel's machine (${host.slice(0, 64)}), not this one (${here}): the waterfall is computed where VS Code's extensions run, so it needs a kernel there. Running the cell again will not help; with VS Code Remote, open the notebook on the kernel's machine`);
+  // (a hostname only: the output is from a notebook, anyone's document)
+  const known = typeof host === 'string' && /^[A-Za-z0-9._-]{1,253}$/.test(host) ? host : null;
+  if (known && known.toLowerCase() !== here.toLowerCase()) {
+    return new Error(`${path.basename(file)} was written on ${known}, not this machine (${here}): run the cell again with a kernel on this machine. The waterfall is computed where VS Code's extensions run (with VS Code Remote, the remote machine)`);
   }
-  return new Error(`${path.basename(file)} is gone: run the cell again (temporary files do not outlive a restart${typeof host === 'string' && host ? '' : '; a kernel on another machine writes where VS Code cannot read'})`);
+  // the same name can still be another filesystem (a container or WSL kernel)
+  return new Error(`${path.basename(file)} is gone: run the cell again (temporary files do not outlive a restart${known ? '; or the kernel runs in a container or WSL, which this machine cannot read' : '; a kernel on another machine writes where VS Code cannot read'})`);
 }
 
 /** The output's file and its data file are plain files (not links, pipes or devices), the metadata small. Throws otherwise.

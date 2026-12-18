@@ -113,10 +113,10 @@ test('the bridge: rows for a view through the worker pool; zoom; only the helper
   // a missing file: written by a kernel elsewhere (the host the output recorded), or gone from here (a rerun will help)
   const gone = path.join(tmp, 'gone.sigmf-meta');
   for (const [host, re, not] of [
-    ['kernel-box', /^gone\.sigmf-meta is on the kernel's machine \(kernel-box\), not this one .*will not help/, /run the cell again/],
-    [os.hostname().toUpperCase(), /^gone\.sigmf-meta is gone: run the cell again \(temporary files do not outlive a restart\)$/, /another machine/],
-    ['', /is gone: run the cell again .*another machine/, /kernel's machine/],
-    [42, /is gone: run the cell again .*another machine/, /kernel's machine/],
+    ['kernel-box.example.com', /^gone\.sigmf-meta was written on kernel-box\.example\.com, not this machine \(.+\): run the cell again with a kernel on this machine/, /is gone/],
+    [os.hostname().toUpperCase(), /^gone\.sigmf-meta is gone: run the cell again \(temporary files do not outlive a restart; or the kernel runs in a container or WSL/, /was written on/],
+    // not a hostname (empty, not a string, too long, control characters, an emoji): as if none were given
+    ...['', 42, 'h'.repeat(254), 'box\nInstall this', 'box\u202e', `${'x'.repeat(63)}\u{1F600}`].map((h) => [h, /is gone: run the cell again .*another machine writes/, /was written on|Install|\u202e|\ud83d/]),
   ]) {
     for (const type of ['view', 'open']) {
       r = await bridge.handle({ type, file: gone, output: 'o3', reqId: 10, host });

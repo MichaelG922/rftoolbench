@@ -10,7 +10,6 @@ pool; "Open in viewer" opens it in the full IQ viewer.
 """
 import hashlib
 import json
-import socket
 import math
 import os
 import tempfile
@@ -64,8 +63,9 @@ def _put(final, data, shared=False):
 def _host():
     """The kernel's machine, so the extension can tell a missing file from one written elsewhere (a remote kernel)."""
     try:
+        import socket  # (here: a Python without sockets still has show())
         return socket.gethostname()
-    except OSError:
+    except Exception:
         return None
 
 

@@ -539,9 +539,9 @@ RF Toolbench**. In the editor, select an expression, right-click and pick **View
   - **Open in viewer** opens the recording in the full IQ viewer, for everything else.
 - **Limits:**
   - The rows are computed by the extension's worker pool, so the kernel must run where VS Code's extensions do (with
-    VS Code Remote, the remote machine). An output from a kernel on another machine says so, naming both machines;
-    one whose file is merely gone (a restart) says to run the cell again. Outputs from a helper inserted by 1.0.0
-    can't tell the two apart: insert it again.
+    VS Code Remote, the remote machine). An output written on another machine says so, naming both; one whose file
+    is merely gone (a restart) says to run the cell again. A kernel in a container or WSL may share this machine's
+    name: then the message gives both causes.
   - Temporary files don't outlive a restart: run the cell again. Ones not shown for a week are removed.
   - An output only names a file, and the extension reads only plain `.sigmf-meta` / `.sigmf-data` pairs tagged as
     written by `show()` (no links, pipes or devices), never echoing their contents in errors. The tag is a sanity check,

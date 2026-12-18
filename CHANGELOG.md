@@ -3,10 +3,6 @@
 ## Unreleased
 
 ### Fixed
-- **Notebook outputs from a remote kernel:** the waterfall said its file was gone and to run the cell again, which
-  cannot help when the kernel runs on another machine. `show()` now records the kernel's hostname, and the output says
-  the file is on the kernel's machine and that the kernel must run where VS Code's extensions do. (Insert the helper
-  again to get this.)
 - **The view was never saved per recording:** a name clash in the editor made every *save view* fail (the zoom, playhead
   and colour range were kept only while the tab stayed open). It is now saved per recording (and per `.npz` array).
 - **Rerun on save behind a running tool:** a save while the tool's last run was still going (a GUI, a long job) queued the
@@ -38,7 +34,8 @@
   save keeps working on the array its box was drawn on.
 - **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,
   computed by the worker pool from a temporary SigMF file (the notebook holds only a reference). **Insert Notebook Helper**
-  adds the helper as a cell; **Open in viewer** opens the full viewer. (#10)
+  adds the helper as a cell; **Open in viewer** opens the full viewer. An output from a kernel on another machine (whose
+  file is not here) says so. (#10)
 - **Compare With Another Recording:** its spectrum as a second trace, lined up in absolute frequency and in time (by the
   extraction's recorded origin, `core:datetime`, or an offset). It can also open beside this one with the playhead, and
   optionally the zoom, linked. Extractions now record where in their source they start (`rftoolbench:source`). (#4)
