@@ -11,6 +11,7 @@
 //   Values take SI suffixes (2.4M, 500k).
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const zlib = require('zlib');
@@ -196,9 +197,10 @@ function measure(d, box, { window = 'hann', timeDomain: withTd = true } = {}) {
 // ---------------------------------------------------------------- render
 
 /** A PNG of an RGBA image (Uint8Array width x height x 4). Deterministic: no time stamps, fixed compression. */
-function png(width, height, rgba) {
+function png(width, height, pixels, { palette = null } = {}) {
   const crcTable = png.table || (png.table = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; }));
-  const crc = (buf) => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  // (zlib's own where Node has it, 22+: the byte loop took most of a second on a large image)
+  const crc = zlib.crc32 ? (buf) => zlib.crc32(buf) >>> 0 : (buf) => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
   const chunk = (type, data) => {
     const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
     const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
@@ -206,23 +208,65 @@ function png(width, height, rgba) {
     return Buffer.concat([len, td, c]);
   };
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
-  const raw = Buffer.alloc((width * 4 + 1) * height);
-  for (let y = 0; y < height; y++) { raw[y * (width * 4 + 1)] = 0; Buffer.from(rgba.buffer, rgba.byteOffset + y * width * 4, width * 4).copy(raw, y * (width * 4 + 1) + 1); }
-  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
+  // 8-bit RGBA, or with a palette (a spectrogram: the colormap's 256 colours) 8-bit indices: a quarter of the data, which
+  // deflates in a fraction of the time (a 4096 x 2048 render: 0.3 s against 4 s) into a smaller file
+  const bpp = palette ? 1 : 4, stride = width * bpp;
+  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = palette ? 3 : 6;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y++) { raw[y * (stride + 1)] = 0; Buffer.from(pixels.buffer, pixels.byteOffset + y * stride, stride).copy(raw, y * (stride + 1) + 1); }
+  const plte = palette ? [chunk('PLTE', Buffer.from(palette.flatMap((c) => [c & 255, (c >> 8) & 255, (c >> 16) & 255])))] : [];
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), ...plte, chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
 const BG = [2, 2, 8];
 
 /** Auto level range: from 5 dB under the 10th percentile to 3 dB over the maximum. */
 function autoRange(values) {
-  const v = Float64Array.from(values).filter(Number.isFinite).sort();
+  const v = Float64Array.from(values).filter(Number.isFinite);
   if (!v.length) return [-120, 0];
-  return [Math.floor(v[Math.floor(0.1 * (v.length - 1))] - 5), Math.ceil(v[v.length - 1] + 3)];
+  let max = -Infinity;
+  for (let k = 0; k < v.length; k++) if (v[k] > max) max = v[k];
+  return [Math.floor(select(v, Math.floor(0.1 * (v.length - 1))) - 5), Math.ceil(max + 3)];
+}
+
+/** The k-th smallest of v (reordered in place): quickselect, linear on average (a sort of a large render's 8 M levels took
+ *  seconds). */
+function select(v, k) {
+  let lo = 0, hi = v.length - 1;
+  while (hi > lo) {
+    const pivot = v[(lo + hi) >> 1];
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (v[i] < pivot) i++;
+      while (v[j] > pivot) j--;
+      if (i <= j) { const t = v[i]; v[i] = v[j]; v[j] = t; i++; j--; }
+    }
+    if (k <= j) hi = j; else if (k >= i) lo = i; else return v[k];
+  }
+  return v[k];
 }
 
 /** Spectrogram (time downward, as the viewer) or average spectrum of a box. -> {png, width, height, range, plan}. */
-function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft = 'auto', window = 'hann', colormap = 'nightfire', range = null } = {}) {
+/** The plan's rows: in this thread for a small box, else spread over a worker pool as the viewer does (a 5 s, 2 Msps capture
+ *  at 4096 x 2048 took 11 s in one thread). -> {mean} as computeRows gives it. */
+async function rowsOf(reader, view, p, rows) {
+  const samples = (p.t1 - p.t0) * view.sampleRate;
+  const threads = +process.env.RFTB_RENDER_THREADS || Math.min(RENDER_THREADS, Math.max(1, os.cpus().length - 1)); // (1: one thread)
+  if (threads < 2 || rows < 16 || !(samples > POOL_SAMPLES)) return computeRows(reader, view, p, Array.from({ length: rows }, (_, r) => r));
+  const { Pool } = require('./dsp/pool');
+  const pool = new Pool(threads);
+  try {
+    const mean = new Float32Array(rows * p.outCols);
+    const ok = await pool.runView(view, p, pool.allocChannel(), (list, part) => {
+      list.forEach((r, k) => mean.set(part.subarray(k * p.outCols, (k + 1) * p.outCols), r * p.outCols));
+    });
+    if (!ok) throw new Error('the render was cancelled');
+    return { mean };
+  } finally { pool.dispose(); }
+}
+const RENDER_THREADS = 8, POOL_SAMPLES = 2e6; // workers for a large render; below this many samples one thread is quicker
+
+async function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft = 'auto', window = 'hann', colormap = 'nightfire', range = null } = {}) {
   if (!['spectrogram', 'spectrum'].includes(kind)) throw new Error('--kind is spectrogram or spectrum');
   if (!(Number.isInteger(width) && width >= 16 && width <= 8192 && Number.isInteger(height) && height >= 16 && height <= 8192)) throw new Error('--width / --height: 16 to 8192 pixels');
   if (!WINDOWS.includes(window)) throw new Error(`--window: one of ${WINDOWS.join(', ')}`);
@@ -233,20 +277,18 @@ function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft 
   try {
     const rows = kind === 'spectrogram' ? Math.min(height, 4096) : 1;
     const p = planView(view, { ...box, rows, cols: width, fftSize: fft, window, detail: 'full' });
-    const { mean } = computeRows(reader, view, p, Array.from({ length: rows }, (_, r) => r));
+    const { mean } = await rowsOf(reader, view, p, rows);
     const [lo, hi] = range || autoRange(mean);
-    const img = new Uint8Array(width * height * 4);
+    const img = new Uint8Array(width * height * (kind === 'spectrogram' ? 1 : 4)); // colormap indices, or RGBA
     // output column c covers [freqLo + c colHz, + colHz); pixel x covers the box's [f0, f1) evenly
     const colOf = (x) => Math.min(p.outCols - 1, Math.max(0, Math.floor((box.f0 + ((x + 0.5) / width) * (box.f1 - box.f0) - p.freqLo) / p.colHz)));
     const cols = Array.from({ length: width }, (_, x) => colOf(x));
     if (kind === 'spectrogram') {
-      const lut = Colormaps.lut(colormap);
       for (let y = 0; y < height; y++) {
         const r = Math.min(rows - 1, Math.floor((y * rows) / height));
         for (let x = 0; x < width; x++) {
-          const v = mean[r * p.outCols + cols[x]], i = Math.max(0, Math.min(255, Math.round(((v - lo) / (hi - lo)) * 255)));
-          const c = lut[i], o = 4 * (y * width + x);
-          img[o] = c & 255; img[o + 1] = (c >> 8) & 255; img[o + 2] = (c >> 16) & 255; img[o + 3] = 255;
+          const v = mean[r * p.outCols + cols[x]];
+          img[y * width + x] = Math.max(0, Math.min(255, Math.round(((v - lo) / (hi - lo)) * 255))) || 0;
         }
       }
     } else {
@@ -262,7 +304,8 @@ function render(d, box, { kind = 'spectrogram', width = 1024, height = 512, fft 
         prev = y;
       }
     }
-    return { png: png(width, height, img), width, height, range: [lo, hi], plan: p };
+    const palette = kind === 'spectrogram' ? Array.from({ length: 256 }, (_, i) => Colormaps.lut(colormap)[i]) : null;
+    return { png: png(width, height, img, { palette }), width, height, range: [lo, hi], plan: p };
   } finally { reader.close(); }
 }
 
@@ -344,17 +387,19 @@ function main(argv, io = { stdout: (s) => process.stdout.write(s), stderr: (s) =
       io.stdout(`${JSON.stringify(measure(d, box, { window: o.window || 'hann', timeDomain: !o.noTimeDomain }), null, 2)}\n`);
       return 0;
     }
-    const r = render(d, box, {
+    // render answers with a promise (its rows may be computed on worker threads); measure and score at once
+    return render(d, box, {
       kind: o.kind || 'spectrogram', width: o.width ? pixels(o.width, '--width') : 1024, height: o.height ? pixels(o.height, '--height') : 512,
       fft: fftSize(o.fft), window: o.window || 'hann', colormap: o.colormap || 'nightfire',
       range: o.range ? pair(o.range, '--range') : null,
-    });
+    }).then((r) => {
     // beside the recording, named for it (and for the .npz array drawn)
     const stem = `${d.dataPath.replace(/\.(sigmf-data|sigmf-meta)$/i, '')}${d.member ? `.${d.member.replace(/[^\w.-]+/g, '_')}` : ''}`;
     const out = o.out || `${stem}.${r.width}x${r.height}.${o.kind || 'spectrogram'}.png`;
     fs.writeFileSync(out, r.png);
     io.stdout(`${JSON.stringify({ png: out, width: r.width, height: r.height, range_dbfs: r.range, fft_size: r.plan.fftSize, bin_hz: r.plan.binHz, box: { start_s: box.t0, end_s: box.t1, low_hz: d.centreKnown ? d.centerFreq + box.f0 : null, high_hz: d.centreKnown ? d.centerFreq + box.f1 : null, offset_low_hz: box.f0, offset_high_hz: box.f1 } })}\n`);
     return 0;
+    }).catch((e) => { io.stderr(`${e.message}\n`); return 1; });
   } catch (e) { io.stderr(`${e.message}\n`); return 1; }
 }
 

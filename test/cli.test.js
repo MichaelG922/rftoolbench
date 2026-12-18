@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const zlib = require('zlib');
 const vm = require('vm');
 const { execFileSync, spawnSync } = require('child_process');
@@ -27,20 +28,27 @@ function fixture() {
   return { dir, meta: `${base}.sigmf-meta` };
 }
 
-/** A PNG's size and RGBA pixels (filter type 0 rows, as cli.png writes). */
+/** A PNG's size and RGBA pixels (filter type 0 rows, as cli.png writes: RGBA, or palette indices for a spectrogram). Each
+ *  chunk's CRC checked. */
 function decodePng(buf) {
   assert.deepStrictEqual([...buf.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  let o = 8, w = 0, h = 0;
+  let o = 8, w = 0, h = 0, type6 = true, plte = null;
   const idat = [];
   while (o < buf.length) {
     const len = buf.readUInt32BE(o), type = buf.toString('ascii', o + 4, o + 8), data = buf.subarray(o + 8, o + 8 + len);
-    if (type === 'IHDR') { w = data.readUInt32BE(0); h = data.readUInt32BE(4); assert.strictEqual(data[8], 8); assert.strictEqual(data[9], 6); }
+    assert.strictEqual(buf.readUInt32BE(o + 8 + len), zlib.crc32 ? zlib.crc32(buf.subarray(o + 4, o + 8 + len)) >>> 0 : buf.readUInt32BE(o + 8 + len), `${type} CRC`);
+    if (type === 'IHDR') { w = data.readUInt32BE(0); h = data.readUInt32BE(4); assert.strictEqual(data[8], 8); assert.ok(data[9] === 6 || data[9] === 3); type6 = data[9] === 6; }
+    if (type === 'PLTE') plte = data;
     if (type === 'IDAT') idat.push(data);
     o += 12 + len;
   }
-  const raw = zlib.inflateSync(Buffer.concat(idat));
-  assert.strictEqual(raw.length, (w * 4 + 1) * h);
-  const px = (x, y) => { const i = y * (w * 4 + 1) + 1 + 4 * x; return [raw[i], raw[i + 1], raw[i + 2], raw[i + 3]]; };
+  const raw = zlib.inflateSync(Buffer.concat(idat)), bpp = type6 ? 4 : 1;
+  assert.strictEqual(raw.length, (w * bpp + 1) * h);
+  assert.ok(type6 || (plte && plte.length === 3 * 256), 'a palette image has its 256 colours');
+  const px = (x, y) => {
+    const i = y * (w * bpp + 1) + 1 + bpp * x;
+    return type6 ? [raw[i], raw[i + 1], raw[i + 2], raw[i + 3]] : [plte[3 * raw[i]], plte[3 * raw[i] + 1], plte[3 * raw[i] + 2], 255];
+  };
   return { w, h, px };
 }
 
@@ -246,4 +254,27 @@ test('output that cannot be written (a full disk) is one line and exit 1; a read
     assert.strictEqual(r.status, 1);
     assert.match(r.stderr, /^rftoolbench: cannot write the output: ENOSPC \(no space left on the device\)\n$/);
   } finally { fs.closeSync(fd); }
+});
+
+test('render: a large render on worker threads gives the same PNG as one thread; spectrograms are palette PNGs', () => {
+  const { dir, meta } = (() => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rftb-big-')), base = path.join(d, 'big');
+    require('../src/synth').writeRecording({ sample_rate: 2e6, duration: 1.5, seed: 4, noise_dbfs: -50,
+      signals: [{ type: 'tone', frequency: 3e5, snr_db: 30 }, { type: 'fsk', order: 2, symbol_rate: 9600, deviation: 2400, frequency: -2e5, start: 0.2, duration: 1, snr_db: 20 }] }, base);
+    return { dir: d, meta: `${base}.sigmf-meta` };
+  })();
+  try {
+    const one = path.join(dir, 'one.png'), many = path.join(dir, 'many.png');
+    const r1 = spawnSync(process.execPath, [BIN, 'render', meta, '--width', '512', '--height', '400', '--out', one], { encoding: 'utf8', env: { ...process.env, RFTB_RENDER_THREADS: '1' } });
+    const r2 = spawnSync(process.execPath, [BIN, 'render', meta, '--width', '512', '--height', '400', '--out', many], { encoding: 'utf8', env: { ...process.env, RFTB_RENDER_THREADS: '4' } });
+    assert.strictEqual(r1.status, 0, r1.stderr);
+    assert.strictEqual(r2.status, 0, r2.stderr);
+    assert.ok(fs.readFileSync(one).equals(fs.readFileSync(many)), 'byte-identical');
+    assert.strictEqual(fs.readFileSync(one)[25], 3, 'colour type 3: indexed');
+    const { w, h, px } = decodePng(fs.readFileSync(many));
+    assert.deepStrictEqual([w, h], [512, 400]);
+    // the tone at +300 kHz of the +-1 MHz span: a bright column at 0.65 of the width, all the way down
+    const x = Math.round(0.65 * 512), lum = (p) => p[0] + p[1] + p[2];
+    assert.ok(lum(px(x, 200)) > lum(px(x - 40, 200)) + 60, `${px(x, 200)} vs ${px(x - 40, 200)}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

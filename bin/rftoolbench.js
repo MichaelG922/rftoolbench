@@ -8,4 +8,4 @@ process.stdout.on('error', (e) => {
   process.stderr.write(`rftoolbench: cannot write the output: ${e.code || e.message}${e.code === 'ENOSPC' ? ' (no space left on the device)' : ''}\n`);
   process.exit(1);
 });
-process.exitCode = require('../src/cli').main(process.argv.slice(2));
+Promise.resolve(require('../src/cli').main(process.argv.slice(2))).then((code) => { process.exitCode = code; });
