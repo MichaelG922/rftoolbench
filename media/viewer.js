@@ -2040,7 +2040,8 @@
     add(info.format, '');
     if (info.datatype) add(info.datatype, src('datatype'));
     if (info.sampleRate) add(fmtRate(info.sampleRate), src('sampleRate'));
-    add(info.centerFreq ? `fc ${fmtHz(info.centerFreq)}` : 'baseband (fc unknown)', src('centerFreq'));
+    // a centre of 0 given by the metadata is a baseband recording; none given, the centre is unknown
+    add(info.centerFreq ? `fc ${fmtHz(info.centerFreq)}` : info.sources.centerFreq ? 'baseband (fc 0)' : 'baseband (fc unknown)', src('centerFreq'));
     if (info.duration) add(fmtTime(info.duration), `${info.sampleCount.toLocaleString()} samples`);
     if (info.datetime) add(info.datetime.replace('T', ' '), src('datetime'));
     for (const n of info.notes) add('note', n, 'chip warn');

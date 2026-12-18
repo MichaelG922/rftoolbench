@@ -93,3 +93,10 @@ test('check: a recording without a known sample rate only compares names', () =>
   assert.deepStrictEqual(candidates.check(l, { dataPath: '/y/a.cs8', sampleRate: null, centerFreq: 0, sampleCount: 0 }), []);
   assert.deepStrictEqual(candidates.check({ ...l, recording: '/x/a.sigmf-meta' }, { dataPath: '/x/a.sigmf-data', sampleRate: null }), [], 'a SigMF pair is one recording');
 });
+
+test('check: a capture centred elsewhere is noted against a known centre of 0 (baseband), not against an unknown one', () => {
+  const list = { recording: null, capture: { center_frequency_hz: 433.92e6 }, candidates: [] };
+  const base = { dataPath: '/x/rec.cf32', sampleRate: 48000, sampleCount: 48000, centerFreq: 0 };
+  assert.match(candidates.check(list, { ...base, sources: { centerFreq: 'rec.cf32.meta.json' } }).join(), /centred on 433\.92/);
+  assert.doesNotMatch(candidates.check(list, { ...base, sources: {} }).join(), /centred on/);
+});

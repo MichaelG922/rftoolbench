@@ -70,7 +70,7 @@ function check(list, desc) {
   const cap = list.capture;
   if (cap) {
     if (num(cap.sample_rate_hz) && desc.sampleRate && Math.abs(cap.sample_rate_hz - desc.sampleRate) > 1) notes.push(`its capture ran at ${formatHz(cap.sample_rate_hz).replace('Hz', 'sps')}`);
-    if (num(cap.center_frequency_hz) && desc.centerFreq && Math.abs(cap.center_frequency_hz - desc.centerFreq) > 1) notes.push(`its capture was centred on ${formatHz(cap.center_frequency_hz)}`);
+    if (num(cap.center_frequency_hz) && desc.sources && desc.sources.centerFreq && Math.abs(cap.center_frequency_hz - desc.centerFreq) > 1) notes.push(`its capture was centred on ${formatHz(cap.center_frequency_hz)}`);
   }
   if (desc.sampleRate) {
     const fc = desc.centerFreq || 0, dur = desc.sampleCount / desc.sampleRate;

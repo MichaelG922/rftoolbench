@@ -205,3 +205,35 @@ test('a sidecar centre of 0 is a baseband recording, not unknown (even over a fr
   const r = JSON.parse(out);
   assert.deepStrictEqual([r.center_frequency_hz, r.box.low_hz, r.box.high_hz], [0, -10000, 10000]);
 });
+
+test('the Metadata dialog: the centre may be left empty (unknown, not written); 0 is written as baseband', async (t) => {
+  const stubs = require('./vscode-stub');
+  const stub = stubs.create(), uninstall = stubs.install(stub);
+  for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k];
+  t.after(() => { uninstall(); for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k]; });
+  const { promptMetadata } = require('../src/editor');
+  const { describe: describe2 } = require('../src/iq/formats');
+  const dir = tmpdir(), p = path.join(dir, 'rec.cu8');
+  fs.writeFileSync(p, Buffer.alloc(4096));
+  for (const [centre, written, source] of [['', undefined, undefined], ['0', 0, 'rec.cu8.meta.json'], ['100M', 100e6, 'rec.cu8.meta.json']]) {
+    fs.rmSync(`${p}.meta.json`, { force: true });
+    stub.answers.input.push('2.4M', centre);
+    stub.answers.info.push('Save');
+    const d = await promptMetadata(describe2(p));
+    const side = JSON.parse(fs.readFileSync(`${p}.meta.json`, 'utf8'));
+    assert.strictEqual(side.center_frequency_hz, written, `centre "${centre}"`);
+    assert.strictEqual(d.sources.centerFreq, source, `centre "${centre}"`);
+  }
+  // the box starts empty when no centre is known, and accepts empty but not nonsense
+  const seen = [], orig = stub.vscode.window.showInputBox;
+  stub.vscode.window.showInputBox = async (opts) => { seen.push(opts); return orig(opts); };
+  fs.rmSync(`${p}.meta.json`, { force: true });
+  stub.answers.input.push('2.4M', '');
+  stub.answers.info.push('Just this session');
+  const d = await promptMetadata(describe2(p));
+  const centre = seen.find((o) => /centre frequency/.test(o.title));
+  assert.strictEqual(centre.value, '');
+  assert.strictEqual(centre.validateInput(''), null);
+  assert.match(centre.validateInput('fast'), /a frequency/);
+  assert.strictEqual(d.sources.centerFreq, undefined, 'this session only, left empty: still unknown');
+});

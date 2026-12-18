@@ -733,13 +733,14 @@ async function promptMetadata(desc, all = false) {
     }
   }
   if (all || desc.missing.length) {
+    // empty: left unknown (not written); 0: a baseband recording (frequencies shown as offsets either way)
     const v = await vscode.window.showInputBox({
-      title: `${name}: centre frequency`, prompt: 'RF centre frequency, e.g. 855.7M (0 = show baseband offsets)',
-      value: desc.centerFreq ? String(desc.centerFreq) : '0',
-      validateInput: (t) => (parseSi(t) >= 0 ? null : 'a frequency, e.g. 162.025M'),
+      title: `${name}: centre frequency`, prompt: 'RF centre frequency, e.g. 855.7M; 0 for a baseband recording; empty if not known',
+      value: desc.sources.centerFreq ? String(desc.centerFreq) : '',
+      validateInput: (t) => (!t.trim() || parseSi(t) >= 0 ? null : 'a frequency, e.g. 162.025M (or empty: unknown)'),
     });
     if (v === undefined) return null;
-    fields.center_frequency_hz = parseSi(v);
+    if (v.trim()) fields.center_frequency_hz = parseSi(v);
   }
   const summary = [
     fields.datatype,
@@ -763,4 +764,4 @@ async function promptMetadata(desc, all = false) {
   return d;
 }
 
-module.exports = { IqEditorProvider };
+module.exports = { IqEditorProvider, promptMetadata };
