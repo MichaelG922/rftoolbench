@@ -454,7 +454,7 @@ test('matching is optimal: the most hits, then the most overlap (best-overlap-fi
   const dets = [box('1', -0.3, 0.7, 0, 10), box('2', 0.05, 1.05, 0, 10)];
   const r = score(truth, dets, { threshold: 0.5 });
   assert.strictEqual(r.hits, 2, JSON.stringify(r.matches));
-  assert.deepStrictEqual(r.matches.map((m) => [m.truth, m.detection]), [['A', '1'], ['B', '2']]);
+  assert.deepStrictEqual(r.matches.map((m) => [m.truth, m.detection]).sort(), [['A', '1'], ['B', '2']]);
   // brute force over small random sets: the same number of hits and total overlap
   let seed = 7;
   const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
@@ -529,4 +529,27 @@ test('matching stays quick: thousands of boxes, and one large cluster of overlap
   assert.match(g.matching, /best overlap first in 1 group/);
   assert.ok(g.hits < 3000 && g.hits > 2800, `${g.hits}`);
   assert.strictEqual(score(many.slice(0, 10), many.slice(0, 10)).matching, 'optimal');
+});
+
+// From review of 69706a6: a crowd of identical boxes was the dense method's worst case (17 s); many large groups had no
+// budget together (10 chains of 4500: 30 s); matches came out in truth order (they were, and are, best overlap first).
+test('matching stays quick on ties and on many large groups; matches best overlap first', () => {
+  const { score } = require('../src/score');
+  const same = Array.from({ length: 1442 }, (_, k) => ({ id: `s${k}`, t0: 0, t1: 1, f0: 0, f1: 10 }));
+  let t0 = Date.now();
+  const r = score(same, same.map((b) => ({ ...b })), { threshold: 0.5 });
+  assert.ok(Date.now() - t0 < 6000, `identical boxes: ${Date.now() - t0} ms`);
+  assert.deepStrictEqual([r.hits, r.matching], [1442, 'optimal']);
+  const chains = [], dets = [];
+  for (let c = 0; c < 10; c++) for (let k = 0; k < 4500; k++) {
+    chains.push({ id: `c${c}_${k}`, t0: c * 1e4 + k * 0.2, t1: c * 1e4 + k * 0.2 + 1, f0: 0, f1: 10 });
+    dets.push({ id: `d${c}_${k}`, t0: c * 1e4 + k * 0.2 + 0.07, t1: c * 1e4 + k * 0.2 + 1.1, f0: 0, f1: 10 });
+  }
+  t0 = Date.now();
+  const m = score(chains, dets, { threshold: 0.15 });
+  assert.ok(Date.now() - t0 < 12000, `10 chains of 4500: ${Date.now() - t0} ms`);
+  assert.strictEqual(m.hits, 45000);
+  const tri = score([{ id: 'A', t0: 0, t1: 1, f0: 0, f1: 1 }, { id: 'B', t0: 5, t1: 6, f0: 0, f1: 1 }],
+    [{ id: '1', t0: 0.2, t1: 1.2, f0: 0, f1: 1 }, { id: '2', t0: 5, t1: 6, f0: 0, f1: 1 }]);
+  assert.deepStrictEqual(tri.matches.map((x) => x.truth), ['B', 'A'], 'best overlap first');
 });

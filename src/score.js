@@ -19,9 +19,12 @@ function iou(a, b) {
 
 /** The one-to-one choice of `pairs` [{i (truth), j (detection), v (overlap)}] with the most pairs, then the greatest total
  *  overlap. Pairs only conflict within a connected group (boxes chained by overlaps), so each group is solved alone: a lone
- *  pair is taken as it is, a larger group by the Hungarian method; a group too large for that (its cost grows with the cube)
- *  best overlap first. -> {chosen pairs, greedy: the number of groups matched greedily}. */
+ *  pair is taken as it is; a crowd by the dense Hungarian method (its cost grows with the cube), anything else (a chain) by
+ *  shortest augmenting paths; past their budgets (per group, and for all groups together) best overlap first. -> {chosen
+ *  pairs, greedy: the number of groups matched greedily}. */
 const MAX_WORK = 3e9; // the dense method's rows^2 x columns for one group: a few seconds
+const MAX_PAIRS = 8e6; // pairs in one group the augmenting paths take on (each copied with its adjacency: ~0.5 GB)
+const TOTAL_WORK = 6e9, TOTAL_STEPS = 2.4e8; // and for all groups together: many large groups add up
 const MAX_STEPS = 1.2e8; // the augmenting paths' work (edges looked at, nodes reset) for one group: a few seconds
 function greedy(g) {
   const tUsed = new Set(), dUsed = new Set(), out = [];
@@ -31,7 +34,7 @@ function greedy(g) {
   }
   return out;
 }
-function assign(pairs, nTruth, { maxWork = MAX_WORK, maxSteps = MAX_STEPS } = {}) {
+function assign(pairs, nTruth, { maxWork = MAX_WORK, maxSteps = MAX_STEPS, totalWork = TOTAL_WORK, totalSteps = TOTAL_STEPS } = {}) {
   // groups: union-find over truth i and detection nTruth + j
   let size = nTruth;
   for (const p of pairs) if (nTruth + p.j + 1 > size) size = nTruth + p.j + 1;
@@ -58,8 +61,16 @@ function assign(pairs, nTruth, { maxWork = MAX_WORK, maxSteps = MAX_STEPS } = {}
     const rowOf = (p) => r.get(byRow ? p.i : p.j), colOf = (p) => c.get(byRow ? p.j : p.i);
     // a crowd (few rows, many pairs each): the dense method's cost is known in advance; anything else, shortest augmenting
     // paths, which give up past a budget of steps (their cost depends on the overlaps)
-    const dense = lo * lo * hi;
-    if (dense <= maxWork && (g.length * 4 >= rows.length * cols.length || maxSteps === 0)) {
+    const dense = lo * lo * hi, crowd = g.length * 4 >= rows.length * cols.length;
+    // a crowd too large for the dense method and with too many pairs for augmenting paths to hold a second copy of (memory,
+    // and they would give up) is matched best overlap first. Past the budgets for all groups together, so are the rest. (Tests force one exact
+    // method: maxWork 0 the augmenting paths, maxSteps 0 the dense one.)
+    if ((crowd && maxSteps !== 0 && maxWork !== 0 && dense > Math.min(maxWork, totalWork) && g.length > MAX_PAIRS) || totalSteps <= 0) {
+      chosen.push(...greedy(g)); greedyGroups++;
+      continue;
+    }
+    if (dense <= Math.min(maxWork, totalWork) && (crowd || maxSteps === 0)) {
+      totalWork -= dense;
       const w = Array.from({ length: rows.length }, () => new Float64Array(cols.length));
       const at = new Int32Array(rows.length * cols.length); // pair index + 1 (no Map: a large group has more pairs than one holds)
       g.forEach((p, k) => { const a = rowOf(p), b = colOf(p); w[a][b] = big + p.v; at[a * cols.length + b] = k + 1; });
@@ -67,7 +78,9 @@ function assign(pairs, nTruth, { maxWork = MAX_WORK, maxSteps = MAX_STEPS } = {}
       continue;
     }
     const edges = g.map((p) => ({ a: rowOf(p), b: colOf(p), w: big + p.v, p }));
-    const found = augmenting(rows.length, cols.length, edges, maxSteps);
+    const work = { steps: 0 };
+    const found = augmenting(rows.length, cols.length, edges, Math.min(maxSteps, totalSteps), work);
+    totalSteps -= work.steps;
     if (found) { for (const e of found) chosen.push(e.p); continue; }
     chosen.push(...greedy(g)); greedyGroups++;
   }
@@ -79,7 +92,7 @@ function assign(pairs, nTruth, { maxWork = MAX_WORK, maxSteps = MAX_STEPS } = {}
  *  potentials, from every free left node at once. Each path adds a pair, and the cheapest path at each count gives the best
  *  matching of that count, so augmenting until no path is left gives the most pairs, then the greatest weight. -> the edges,
  *  or null past `budget` steps of work. */
-function augmenting(nL, nR, edges, budget = Infinity) {
+function augmenting(nL, nR, edges, budget = Infinity, work = {}) {
   let steps = 0;
   const adj = Array.from({ length: nL }, () => []);
   for (const e of edges) adj[e.a].push(e);
@@ -126,7 +139,7 @@ function augmenting(nL, nR, edges, budget = Infinity) {
         if (doneL[x] || d > distL[x]) continue;
         doneL[x] = 1;
         steps += adj[x].length;
-        if (steps > budget) return null; // too costly: the caller matches best overlap first
+        if (steps > budget) { work.steps = steps; return null; } // too costly: the caller matches best overlap first
         for (const e of adj[x]) {
           if (matchL[x] === e) continue;
           const nd = d + (-e.w + potL[x] - potR[e.b]);
@@ -187,8 +200,9 @@ function augmenting(nL, nR, edges, budget = Infinity) {
       }
     }
     if (!grown) throw new Error('matching: no zero-cost augmenting path (internal error)');
-    if (steps > budget) return null;
+    if (steps > budget) { work.steps = steps; return null; }
   }
+  work.steps = steps;
   return matchL.filter(Boolean);
 }
 
@@ -209,7 +223,9 @@ function hungarian(w) {
         if (used[j]) continue;
         const cur = -w[i0 - 1][j - 1] - u[i0] - v[j];
         if (cur < minv[j]) { minv[j] = cur; way[j] = j0; }
-        if (minv[j] < delta) { delta = minv[j]; j1 = j; }
+        // ties to a free column: it ends the search (identical boxes tie everywhere, and walking every assigned column is
+        // the method's worst case)
+        if (minv[j] < delta || (minv[j] === delta && p[j] === 0 && p[j1] !== 0)) { delta = minv[j]; j1 = j; }
       }
       for (let j = 0; j <= m; j++) {
         if (used[j]) { u[p[j]] += delta; v[j] -= delta; } else minv[j] -= delta;
@@ -261,7 +277,7 @@ function score(truth, detections, { threshold = 0.5, limits } = {}) {
       centre_error_hz: (d.f0 + d.f1) / 2 - (t.f0 + t.f1) / 2, bandwidth_error_hz: (d.f1 - d.f0) - (t.f1 - t.f0),
     });
   }
-  matches.sort((a, b) => a.truth_index - b.truth_index);
+  matches.sort((a, b) => b.iou - a.iou || a.truth_index - b.truth_index); // best overlap first, as before
   const hits = matches.length;
   const missedAt = truth.map((_, i) => i).filter((i) => !tUsed[i]), falseAt = detections.map((_, j) => j).filter((j) => !dUsed[j]);
   const missed = missedAt.map((i) => truth[i].id), falses = falseAt.map((j) => detections[j].id);

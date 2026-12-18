@@ -471,10 +471,11 @@ and score it.
     is the intersection over union of the two time-frequency boxes, and an overlap equal to the threshold matches.
     Matching is one to one and optimal: the most hits possible, then the most overlap in all. (Taking the best overlap
     first can cost a hit when boxes overlap several others.) Boxes that overlap form groups, each solved on its own; a
-    group too large to solve in a few seconds (a crowd of thousands of mutually overlapping boxes, or a chain of
-    over about 3000 neighbours overlapping each other) is matched best overlap first, and the score's `matching` field
-    says so.
-  - **One to one:** the best overlap is taken first, so each box counts once. Boxes are told apart by position, so a
+    group too large to solve within its budget (a crowd of several thousand mutually overlapping boxes, or a chain of
+    about 5000 neighbours overlapping each other), and every group once all of them together have used a larger budget,
+    is matched best overlap first; the score's `matching` field (in the saved and command-line JSON) says so. Matches are
+    listed best overlap first.
+  - **One to one:** each box counts once. Boxes are told apart by position, so a
     detector may repeat ids.
   - **What is scored:** the candidates file as it is when you click Score (reloaded, in case the detector has rerun), and
     all of it: the waterfall draws at most 20 000, and the summary says so when there are more.
