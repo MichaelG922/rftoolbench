@@ -101,8 +101,8 @@ function main() {
         compareWith: () => console.log('[compareWith] (start with --compare OTHER)'),
         compareClear: () => { session.setCompare(null); console.log('[compareClear]'); },
         compareOffset: () => console.log('[compareOffset]'),
-        linkCursor: (m) => { console.log(`[linkCursor] ${m.t}`); post({ type: 'devLink', ...m }); },
-        linkView: (m) => { console.log(`[linkView] ${JSON.stringify(m)}`); post({ type: 'devLink', ...m }); },
+        linkCursor: (m) => { console.log(`[linkCursor] ${m.t}`); post({ ...m, type: 'devLink', link: m.type }); }, // (for drivers: not a real linkView back)
+        linkView: (m) => { console.log(`[linkView] ${JSON.stringify(m)}`); post({ ...m, type: 'devLink', link: m.type }); }, // (for drivers: not a real linkView back)
         addTruth: (m) => console.log(`[addTruth] ${JSON.stringify(m.boxes)}`),
         saveScore: () => console.log(`[saveScore]\n${JSON.stringify(session.lastScore)}`),
       },

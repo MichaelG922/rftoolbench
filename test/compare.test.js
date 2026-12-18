@@ -245,8 +245,24 @@ test('the compared recording changes (its metadata edited, open or not): the vie
   await provider.reloadDocument(B.document);
   assert.ok(A.panel.posted.filter((m) => m.type === 'compare').length > before);
   assert.strictEqual(A.last('compare').info.centerFreq, 100.25e6);
-  // the comparison stops: its watcher goes
-  await A.panel.receive({ type: 'compareClear' });
+  // b open: its own watcher is enough (one watcher, one refresh per change)
+  assert.strictEqual(provider.otherWatchers.size, 0);
+  B.panel.dispose();
+  assert.strictEqual(provider.otherWatchers.size, 1, 'b closed: watched for A again');
+  // autoReload turned off and on while running
+  stub.settings['rftoolbench.autoReload'] = false; stub.settings.autoReload = false;
+  provider.autoReloadChanged();
+  assert.strictEqual(provider.otherWatchers.size, 0);
+  delete stub.settings['rftoolbench.autoReload']; delete stub.settings.autoReload;
+  provider.autoReloadChanged();
+  assert.strictEqual(provider.otherWatchers.size, 1);
+  // A closed: nothing on screen compares with b, so nothing watches it
+  A.panel.dispose();
+  assert.strictEqual(provider.otherWatchers.size, 0);
+  // reopened: the comparison (kept) is watched again; stopped: not
+  const A2 = open(a);
+  assert.strictEqual(provider.otherWatchers.size, 1);
+  await A2.panel.receive({ type: 'compareClear' });
   assert.strictEqual(provider.otherWatchers.size, 0);
 });
 

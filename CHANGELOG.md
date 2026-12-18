@@ -10,7 +10,9 @@
 - **Command line: output that cannot be written** (a full disk) ended in a stack trace; now one line and exit 1.
 - **Compare With:** a change to the compared recording (its metadata edited, or its files rewritten, whether or not it is
   open in a viewer) now reaches the viewers comparing with it; before, they kept its old centre, rate and length until
-  reopened. Linked zoom sends at most 20 updates a second while dragging, like the linked playhead.
+  reopened. Linked zoom sends at most 20 updates a second while dragging, like the linked playhead. A compared recording is
+  watched only while a viewer comparing with it is open and it is not open itself (then its own viewer's watcher is
+  enough), and not at all with `rftoolbench.autoReload` off.
 
 ### Added
 - **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,

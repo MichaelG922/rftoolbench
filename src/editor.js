@@ -140,16 +140,21 @@ class IqEditorProvider {
     this.refreshCompare(key);
     this.watchOthers();
   }
-  /** A watcher on each compared recording (open in a viewer or not: one that is not has no watcher of its own), so the viewers
-   *  comparing with it see its changes; none on recordings nothing compares with any more. */
+  /** A watcher on each compared recording that is not open in a viewer (one that is has its own, whose reload refreshes the
+   *  viewers comparing with it), while a viewer comparing with it is open; so those viewers see its changes. None with
+   *  rftoolbench.autoReload off. */
   watchOthers() {
     const wanted = new Map();
-    if (vscode.workspace.getConfiguration('rftoolbench').get('autoReload', true)) for (const e of this.compares.values()) wanted.set(e.other, e);
+    const open = new Set([...this.documents].filter((d) => d.desc && d.sessions.size).map((d) => keyOf(d.desc)));
+    if (vscode.workspace.getConfiguration('rftoolbench').get('autoReload', true)) {
+      for (const [k, e] of this.compares) if (open.has(k) && !open.has(e.other)) wanted.set(e.other, e);
+    }
     for (const [key, w] of this.otherWatchers) if (!wanted.has(key)) { w.dispose(); this.otherWatchers.delete(key); this.otherDescs.delete(key); }
     for (const [key, e] of wanted) {
       if (this.otherWatchers.has(key)) continue;
       let paths;
-      try { paths = watchedPaths(this.describeOther(e)); } catch { paths = [e.path]; } // unreadable now: watch for it to come back
+      // unreadable now: watch for it to come back, metadata too
+      try { paths = watchedPaths(this.describeOther(e)); } catch { paths = [e.path, e.path.replace(/\.sigmf-data$/i, '.sigmf-meta'), `${e.path}.meta.json`]; }
       this.otherWatchers.set(key, new RecordingWatcher(paths, () => this.othersChanged(key)));
     }
   }
@@ -344,6 +349,7 @@ class IqEditorProvider {
     if (document.desc) this.applyCompare(document, session);
     this.watch(document);
     this.documents.add(document);
+    this.watchOthers(); // this recording open: no separate watcher on it; one comparing it may now need one
     const sub = webview.onDidReceiveMessage((m) => session.handle(m));
     const track = () => { if (panel.active) this.active = document; };
     track();
@@ -353,6 +359,7 @@ class IqEditorProvider {
       document.sessions.delete(session);
       if (!document.sessions.size) { this.documents.delete(document); if (document.watcher) { document.watcher.dispose(); document.watcher = null; } }
       session.dispose();
+      this.watchOthers();
       if (this.active === document && !document.sessions.size) this.active = null;
     });
   }
@@ -618,6 +625,7 @@ class IqEditorProvider {
       if (on) this.watch(d);
       else if (d.watcher) { d.watcher.dispose(); d.watcher = null; }
     }
+    this.watchOthers();
   }
 
   dispose() {
