@@ -25,6 +25,8 @@
   score's `matching` field.
 
 ### Added
+- **Show Another Array of the .npz:** switches the open viewer to another array of the file in place, with that array's
+  metadata, markers and view; it used to take closing the tab and opening the file again.
 - **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,
   computed by the worker pool from a temporary SigMF file (the notebook holds only a reference). **Insert Notebook Helper**
   adds the helper as a cell; **Open in viewer** opens the full viewer. (#10)

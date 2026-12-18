@@ -216,7 +216,7 @@ function describeNpz(filePath, member) {
     d.sidecarWrite = own;
   }
   useNpy(d, a, `.npz array ${a.name}`);
-  if (c.arrays.length > 1) d.notes.push(`${c.arrays.length} arrays in ${file}: showing ${a.name} (close the tab and open the file again to pick another)`);
+  if (c.arrays.length > 1) d.notes.push(`${c.arrays.length} arrays in ${file}: showing ${a.name} (RF Toolbench: Show Another Array of the .npz picks another)`);
   if (c.ignored.length) d.notes.push(`ignored scalar(s) ${c.ignored.join(', ')}: not a usable sample rate / centre frequency`);
   // after the sidecar (an edit in Metadata… wins), before the file name
   d.afterSidecar = [];

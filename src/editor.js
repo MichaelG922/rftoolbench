@@ -81,18 +81,21 @@ function stampOf(desc) {
 const JSON_FILTER = { 'Candidates (JSON)': ['json'], 'All files': ['*'] };
 
 /** For an .npz holding several IQ arrays, asks which to show, the one viewed last first (dismissing it shows that one).
- *  `memory`: workspaceState. -> its name, or undefined. */
-async function pickNpzArray(file, memory) {
+ *  `memory`: workspaceState. With `current` (switching arrays), that one is marked as shown and dismissing changes nothing.
+ *  -> its name, or undefined (not an .npz of several arrays; or dismissed while switching). */
+async function pickNpzArray(file, memory, current = null) {
   if (path.extname(file).toLowerCase() !== '.npz') return undefined;
   const { arrays } = numpy.npzContents(file);
   if (arrays.length < 2) return undefined;
   const key = `rftoolbench.npzArray:${file}`, last = memory.get(key, null);
   const items = arrays.map((a) => ({
-    label: a.name, description: `${a.descr} (${a.shape.join(', ')})${a.name === last ? ' · viewed last' : ''}`,
+    label: a.name, description: `${a.descr} (${a.shape.join(', ')})${a.name === current ? ' · showing' : !current && a.name === last ? ' · viewed last' : ''}`,
     detail: `${a.count.toLocaleString()} samples as ${a.code}`,
   }));
-  items.sort((a, b) => Number(b.label === last) - Number(a.label === last));
-  const pick = await vscode.window.showQuickPick(items, { title: `${path.basename(file)}: which array?`, placeHolder: 'The arrays that hold IQ samples' });
+  if (current) items.sort((a, b) => Number(a.label === current) - Number(b.label === current)); // the others first
+  else items.sort((a, b) => Number(b.label === last) - Number(a.label === last));
+  const pick = await vscode.window.showQuickPick(items, { title: `${path.basename(file)}: ${current ? 'show which array?' : 'which array?'}`, placeHolder: 'The arrays that hold IQ samples' });
+  if (current && !pick) return undefined;
   const name = pick ? pick.label : items[0].label;
   await memory.update(key, name);
   return name;
@@ -401,14 +404,35 @@ class IqEditorProvider {
     const track = () => { if (panel.active) this.active = document; };
     track();
     const viewState = panel.onDidChangeViewState(track);
-    panel.onDidDispose(() => {
-      sub.dispose(); viewState.dispose();
-      document.sessions.delete(session);
+    // the page's session alone, leaving the panel (switchArray shows a new page in it)
+    session.panel = panel;
+    session.detach = () => { sub.dispose(); viewState.dispose(); closed.dispose(); document.sessions.delete(session); session.dispose(); };
+    const closed = panel.onDidDispose(() => {
+      session.detach();
       if (!document.sessions.size) { this.documents.delete(document); if (document.watcher) { document.watcher.dispose(); document.watcher = null; } }
-      session.dispose();
       this.watchOthers();
       if (this.active === document && !document.sessions.size) this.active = null;
     });
+  }
+
+  /** Shows another array of the active (or given) .npz recording in its viewers, in place: that array's metadata, markers,
+   *  view and comparison, as if it had been picked when opening. */
+  async switchArray(document = this.active) {
+    if (!document) { vscode.window.showWarningMessage('RF Toolbench: open a recording in the IQ viewer first.'); return; }
+    const file = document.uri.fsPath, current = document.desc ? document.desc.member : document.member;
+    let arrays = [];
+    try { if (path.extname(file).toLowerCase() === '.npz') arrays = numpy.npzContents(file).arrays; } catch { /* unreadable: said below */ }
+    if (arrays.length < 2) { vscode.window.showInformationMessage(`RF Toolbench: ${path.basename(file)} holds no other IQ array to show.`); return; }
+    const member = await pickNpzArray(file, this.context.workspaceState, current || null);
+    if (!member || member === current) return;
+    let desc;
+    try { desc = formats.describe(file, { member }); } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: cannot show ${member}: ${e.message}`); return; }
+    if (desc.missing.length) desc = (await promptMetadata(desc)) || desc;
+    document.member = member;
+    document.desc = desc;
+    document.error = null;
+    if (document.watcher) document.watcher.setPaths(watchedPaths(desc));
+    for (const s of [...document.sessions]) { s.detach(); this.showViewer(document, s.panel); }
   }
 
   /** What extraction needs from the settings for this recording. */

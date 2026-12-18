@@ -32,6 +32,7 @@ function activate(context) {
       if (uri) vscode.commands.executeCommand('vscode.openWith', uri, 'rftoolbench.iqViewerOptional');
     }),
     vscode.commands.registerCommand('rftoolbench.editMetadata', () => provider.editMetadata()),
+    vscode.commands.registerCommand('rftoolbench.switchNpzArray', () => provider.switchArray()),
     vscode.commands.registerCommand('rftoolbench.openCandidates', (uri) => provider.openCandidates(uri)),
     vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('rftoolbench.autoReload')) provider.autoReloadChanged(); }),
     vscode.commands.registerCommand('rftoolbench.stopRerun', () => provider.stopRerun()),

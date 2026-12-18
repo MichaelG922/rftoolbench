@@ -86,11 +86,12 @@ function create() {
           webview: {
             html: '', cspSource: 'vscode-resource:', asWebviewUri: (u) => u,
             postMessage: async (m) => { panel.posted.push(m); return true; },
-            onDidReceiveMessage: (fn) => { listeners.push(fn); return disposable(); },
+            onDidReceiveMessage: (fn) => { listeners.push(fn); return disposable(() => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }); },
           },
           reveal: () => {},
-          onDidDispose: (fn) => { disposeListeners.push(fn); return disposable(); },
-          dispose: () => { panel.disposed = true; disposeListeners.forEach((fn) => fn()); },
+          onDidDispose: (fn) => { disposeListeners.push(fn); return disposable(() => { const i = disposeListeners.indexOf(fn); if (i >= 0) disposeListeners.splice(i, 1); }); },
+          dispose: () => { panel.disposed = true; [...disposeListeners].forEach((fn) => fn()); },
+          listenerCount: () => listeners.length,
           receive: (m) => Promise.all(listeners.map((fn) => fn(m))),
         };
         log.panels = (log.panels || []).concat([panel]);

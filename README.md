@@ -26,8 +26,8 @@ NumPy arrays are read in place, without conversion:
   `uint8`, `int16` or `int32`. A 1-D real array is shown as a real signal.
 - **Not supported:** `(2, N)`, Fortran-order `(N, 2)` and `np.savez_compressed` archives. Each is refused with the fix to apply.
 - **Several arrays in an `.npz`:** the viewer asks which one to show, the one viewed last first. Each array keeps its own
-  markers, view and sidecar (`<file>.npz.<array>.meta.json`, else the whole file's). To switch, close the tab and open the file
-  again.
+  markers, view and sidecar (`<file>.npz.<array>.meta.json`, else the whole file's). To switch, run **RF Toolbench: Show
+  Another Array of the .npz**: the open viewer shows the array picked, in place.
 - **Recognised scalar names** (any case):
   - sample rate: `fs`, `sample_rate`, `samp_rate`, `sample_rate_hz`, `samplerate`, `sr`;
   - centre frequency: `fc`, `center_freq`, `centre_freq`, `center_frequency`, `centre_frequency`, `center_frequency_hz`.

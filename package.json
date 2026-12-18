@@ -130,6 +130,11 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "rftoolbench.switchNpzArray",
+        "title": "Show Another Array of the .npz",
+        "category": "RF Toolbench"
+      },
+      {
         "command": "rftoolbench.viewDebugVariable",
         "title": "View in RF Toolbench",
         "category": "RF Toolbench"
@@ -236,6 +241,10 @@
         {
           "command": "rftoolbench.editMetadata",
           "when": "activeCustomEditorId == rftoolbench.iqViewer || activeCustomEditorId == rftoolbench.iqViewerOptional"
+        },
+        {
+          "command": "rftoolbench.switchNpzArray",
+          "when": "(activeCustomEditorId == rftoolbench.iqViewer || activeCustomEditorId == rftoolbench.iqViewerOptional) && resourceExtname == .npz"
         }
       ],
       "editor/title": [
