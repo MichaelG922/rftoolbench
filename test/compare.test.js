@@ -229,10 +229,12 @@ test('the compared recording changes (its metadata edited, open or not): the vie
   await provider.compareWith(stub.vscode.Uri.file(b.metaPath), A.document);
   assert.strictEqual(A.last('compare').info.centerFreq, 100.2e6);
   assert.strictEqual(provider.otherWatchers.size, 1);
+  // (fs.watchFile takes its first look at the file on its first poll: a change before that would be its starting point)
+  await new Promise((r) => setTimeout(r, 1000));
   const meta = JSON.parse(fs.readFileSync(b.metaPath, 'utf8'));
   meta.captures[0]['core:frequency'] = 100.3e6;
   fs.writeFileSync(b.metaPath, JSON.stringify(meta));
-  const until = Date.now() + 5000;
+  const until = Date.now() + 10000;
   while (A.last('compare').info.centerFreq !== 100.3e6 && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
   assert.strictEqual(A.last('compare').info.centerFreq, 100.3e6, 'the new centre reached the viewer comparing with it');
   // b opened and its description replaced (Metadata..., a reload): A sees it at once
