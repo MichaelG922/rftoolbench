@@ -10,7 +10,7 @@ const path = require('path');
 const cli = require('../src/cli');
 const formats = require('../src/iq/formats');
 
-const DIR = path.join(__dirname, '..', 'sample');
+const DIR = process.env.RFTB_SAMPLE_DIR || path.join(__dirname, '..', 'sample'); // another folder of recordings: RFTB_SAMPLE_DIR
 const RECORDING = /\.(sigmf-meta|wav|sdriq|cu8|cs8|ci8|cs16|ci16|sc16|cf32|fc32|cfile|npy)$/i;
 const files = fs.existsSync(DIR) ? fs.readdirSync(DIR).filter((f) => RECORDING.test(f)).sort() : [];
 const skip = !files.length && 'no recordings in sample/';
@@ -22,15 +22,19 @@ function run(...argv) {
   return Promise.resolve(code).then((c) => ({ code: c, out, err }));
 }
 
-test('sample/: every recording is described, measured and rendered', { skip }, async () => {
+test('sample/: every recording is described, measured and rendered', { skip }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rftb-sample-'));
+  let checked = 0;
   try {
     for (const f of files) {
       const file = path.join(DIR, f), desc = formats.describe(file);
       if (desc.missing.length) continue; // needs --sample-rate etc.: nothing to check without them
       assert.ok(desc.sampleRate > 0 && desc.sampleCount > 0, f);
-      const expect = (() => { try { return JSON.parse(fs.readFileSync(file.replace(RECORDING, '.expect.json'), 'utf8')); } catch { return {}; } })();
-      const box = expect.box ? ['--time', expect.box.time, '--freq', expect.box.freq] : [];
+      // an expectation file that does not parse is an error, not a silent "no expectations"
+      const expectPath = file.replace(RECORDING, '.expect.json');
+      const expect = fs.existsSync(expectPath) ? JSON.parse(fs.readFileSync(expectPath, 'utf8')) : {};
+      const box = [...(expect.box && expect.box.time ? ['--time', expect.box.time] : []), ...(expect.box && expect.box.freq ? ['--freq', expect.box.freq] : [])];
+      checked++;
       const m = await run('measure', file, ...box);
       assert.strictEqual(m.code, 0, `${f}: ${m.err}`);
       const r = JSON.parse(m.out);
@@ -50,4 +54,5 @@ test('sample/: every recording is described, measured and rendered', { skip }, a
       assert.ok(fs.statSync(png).size > 1000, `${f}: a PNG`);
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  if (!checked) t.skip('every recording in sample/ needs metadata it lacks (a sidecar, or a name carrying its rate)');
 });

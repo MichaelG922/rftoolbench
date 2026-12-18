@@ -37,9 +37,11 @@
   metadata, markers and view; it used to take closing the tab and opening the file again. A Run tool bound to rerun on
   save keeps working on the array its box was drawn on.
 - **Symbol rate on analog FM:** a broadcast FM station was given a confident "symbol rate" (76 kHz: four times its
-  19 kHz stereo pilot, or audio turned into envelope ripple). A steady tone modulating a signal's frequency (no whole
-  multiple of the line found) now means analog modulation, with no symbol rate; so does a line under 1/50 of the signal's
-  width. Accuracy on digital signals is unchanged (`tools/symrate-sweep.js`).
+  19 kHz stereo pilot, or audio turned into envelope ripple). A steady tone in a signal's frequency, holding a real part of
+  its variation and within 8 times of a line found (and no whole multiple of it), now marks that line as analog modulation;
+  so does a line under 1/50 of the signal's width, with its multiples. A square wave's family (a 1010 preamble) is no tone.
+  Accuracy on digital signals is unchanged (`tools/symrate-sweep.js`); on synthetic NBFM / WFM / AM, false rates fall from
+  43 of 70 boxes to 23. The check costs some 50 ms more per estimate.
 - **Extraction at an output rate under the selection's bandwidth:** the picker offered 48 / 96 ksps for a 295 kHz signal
   without a word. Such rates now come last, marked as cutting the selection, and the file's description says only the
   middle was kept.

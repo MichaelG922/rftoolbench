@@ -352,6 +352,38 @@ test('symbol rate through the box extraction: tight and wide boxes, and a tone w
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+// The 7f3ff16 tone rule took every steady line for an analog tone however weak (a 1010 preamble's square wave, cut by the box,
+// leaves faint aliased lines), and rejected every rate for one tone; the width rule kept a dropped rate's harmonics.
+test('symbol rate through the box extraction: paging preambles (1010 at +-4.5 kHz) keep their rate', () => {
+  const os = require('os');
+  const { encode } = require('./fixtures');
+  const { describe: describeFile, workerView } = require('../src/iq/formats');
+  const { SampleReader } = require('../src/iq/reader');
+  const { timeDomain } = require('../src/dsp/analysis');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rftb-pre-'));
+  const FS = 250e3, n = 250000, r = rng(12345), g = () => Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r());
+  try {
+    for (const [baud, snr] of [[512, 25], [1200, 25], [2400, 25]]) { // (at 10 dB, 1200 fails in a 25 kHz box, as before)
+      const iq = new Float32Array(2 * n), sd = Math.sqrt(10 ** (-snr / 10) / 2) * Math.sqrt(FS / 25e3); // snr in 25 kHz
+      let ph = 0;
+      for (let k = 0; k < n; k++) {
+        ph += (2 * Math.PI * 4500 * (Math.floor((k * baud) / FS) & 1 ? 1 : -1)) / FS;
+        iq[2 * k] = 0.5 * Math.cos(ph) + 0.5 * sd * g(); iq[2 * k + 1] = 0.5 * Math.sin(ph) + 0.5 * sd * g();
+      }
+      const file = path.join(dir, `p${baud}_${snr}_250ksps.cf32`);
+      fs.writeFileSync(file, encode(iq, 'cf32_le'));
+      const desc = describeFile(file), reader = new SampleReader(workerView(desc));
+      try {
+        for (const bw of [12.5e3, 25e3, 100e3]) {
+          const td = timeDomain(reader, workerView(desc), { t0: 0, t1: 1, f0: -bw / 2, f1: bw / 2, focus: null });
+          const e = S.estimateSymbolRate(td.iq);
+          assert.ok(e && Math.abs(e.rate / baud - 1) < 0.01, `${baud} baud, ${snr} dB, ${bw / 1e3} kHz box: ${JSON.stringify(e && e.rate)}`);
+        }
+      } finally { reader.close(); }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('no symbol rate for noise, chirps, or a tone anywhere in its box; none at the window\'s own rate', () => {
   const r = rng(11), n = 1 << 16;
   const make = (fn) => { const i = new Float32Array(n), q = new Float32Array(n); for (let k = 0; k < n; k++) { const [a, b] = fn(k); i[k] = a; q[k] = b; } return { i, q, rate: RATE, n }; };

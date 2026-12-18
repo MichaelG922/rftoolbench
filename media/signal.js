@@ -247,14 +247,27 @@
     // no digital signal is more than 50 times as wide as its symbol rate (linear modulation is about (1 + rolloff) x it, FSK
     // the rate plus twice the deviation: wide paging FSK, 512 baud at +-4.5 kHz, is under 20): a slower line in a wide signal
     // is something else, as audio in analog FM turned into ripple by the box clipping it
-    if (width) for (let j = found.length - 1; j >= 0; j--) if (found[j].rate * 50 < width) found.splice(j, 1);
-    // A tone within 8 times of a line found, either way, that is no whole multiple of it is analog modulation (the pilot, an
-    // audio tone). Whole multiples do not count: PSK's own transitions, swung the same way round the origin by a carrier
-    // offset, put lines in the frequency at the symbol rate and its multiples. A far lower tone is slow wander.
+    // (and its multiples go with it: harmonics of something that is no symbol rate, or of a rate whose sidelobes widened
+    // the measured band, are no symbol rate either)
+    if (width) {
+      const slow = found.filter((l) => l.rate * 50 < width);
+      for (let j = found.length - 1; j >= 0; j--) {
+        const r = found[j].rate;
+        if (slow.some((l) => { const k = Math.round(r / l.rate); return k >= 1 && Math.abs(r / l.rate - k) < 0.01 * k; })) found.splice(j, 1);
+      }
+    }
+    // A tone within 8 times of a line found, either way, that is no whole multiple of it makes that line analog modulation
+    // (the pilot, an audio tone): it goes, and a line under it of which it is a multiple stays (FSK's discriminator leaves
+    // faint steady lines far above its rate, which can reject the rate's harmonic but not the rate); anything else goes too.
+    // Whole multiples do not count: PSK's own transitions, swung the same way round the origin by a carrier offset, put lines
+    // in the frequency at the symbol rate and its multiples. A far lower tone is slow wander.
     if (found.length) {
       const tones = modulationTones(iq2, maxHz);
       const harmonic = (p, r) => { const k = Math.round(p / r); return k >= 1 && Math.abs(p / r - k) < 0.01 * k; };
-      if (found.some((x) => tones.some((p) => p >= x.rate / 8 && p <= 8 * x.rate && !harmonic(p, x.rate)))) return null;
+      const analog = found.filter((l) => tones.some((p) => p >= l.rate / 8 && p <= 8 * l.rate && !harmonic(p, l.rate)));
+      // what stays must be the rate under each line that went (a multiple of it): else the signal is analog throughout
+      for (const l of analog) found.splice(found.indexOf(l), 1);
+      if (analog.length && !found.every((l) => analog.every((a) => Math.round(a.rate / l.rate) >= 2 && harmonic(a.rate, l.rate)))) return null;
     }
     if (!found.length) return null;
     // a line that is the spectrum's own peak before one picked out of a hump-less spectrum (the fallback), then the more
@@ -344,6 +357,13 @@
    *  the window while it and its harmonics hold under half of the frequency's variation (other modulation rides on it). Random symbols leave
    *  no line in the frequency itself; an FSK preamble's alternation is no steady tone (only part of a burst), and FSK idling
    *  on one fills the frequency's variation. */
+  const MIN_TONE_SHARE = 0.002;
+  /** The level a line at bin k must stand over: the higher of the medians of bins 4..24 away on either side (on a slope, such
+   *  as the hump random data puts near 0 Hz, a both-sides median would sit under the high side and make bumps look like lines). */
+  function sideFloor(p, k) {
+    const med = (sign) => { const v = []; for (let d = 4; d <= 24; d++) v.push(p[k + sign * d] || 0); v.sort((a, b) => a - b); return v[v.length >> 1]; };
+    return Math.max(med(-1), med(1));
+  }
   function modulationTones(iq, maxHz = Infinity) {
     // the frequency, averaged down to 2.5 x maxHz (only tones up to the highest rate looked for matter, and a wide box's rate
     // would leave too few points per hertz)
@@ -356,7 +376,7 @@
       for (let k = j * D + 1; k <= j * D + D; k++) a += Math.atan2(iq.q[k] * iq.i[k - 1] - iq.i[k] * iq.q[k - 1], iq.i[k] * iq.i[k - 1] + iq.q[k] * iq.q[k - 1]);
       f[j] = a / D;
     }
-    const w = hann(N), binHz = rate / N, quarters = [];
+    const w = hann(N), binHz = rate / N, quarters = [], avg = new Float64Array(N / 2);
     for (let s = 0; s < 4; s++) {
       const o = Math.floor((s * (n - N)) / 3), re = new Float64Array(N), im = new Float64Array(N);
       let m = 0;
@@ -370,10 +390,7 @@
       const lines = [];
       for (let k = 4; k < N / 2 - 24; k++) {
         if (!(p[k] >= p[k - 1] && p[k] > p[k + 1])) continue;
-        const nb = [];
-        for (let d = 4; d <= 24; d++) nb.push(p[k - d] || 0, p[k + d]);
-        nb.sort((a, b) => a - b);
-        if (p[k] < 10 * nb[nb.length >> 1]) continue; // 10 dB: chance peaks do not recur in all four quarters
+        if (p[k] < 10 * sideFloor(p, k)) continue; // 10 dB: chance peaks do not recur in all four quarters
         let line = 0;
         for (let d = -2; d <= 2; d++) line += p[k + d];
         // where between bins: a parabola through the log powers
@@ -381,11 +398,15 @@
         lines.push({ k, kf: k + (den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den)) : 0), share: total > 0 ? line / total : 0 });
       }
       quarters.push(lines);
+      for (let k = 1; k < N / 2; k++) avg[k] += total > 0 ? p[k] / total : 0;
     }
     // lines in every quarter, with their mean share
     const steady = [];
     for (const { k } of quarters[0]) {
       const at = quarters.map((q) => q.find((l) => Math.abs(l.k - k) <= 1));
+      // and over its neighbours in the four quarters' average too: a single spectrum's bins scatter widely (random data at a
+      // low rate puts all its power in a few dozen bins, whose chance peaks can line up), a tone's do not
+      if (!(Math.max(avg[k - 1], avg[k], avg[k + 1]) >= 10 * sideFloor(avg, k))) continue;
       if (at.every(Boolean)) steady.push({ k, kf: at.reduce((a, l) => a + l.kf, 0) / 4, share: at.reduce((a, l) => a + l.share, 0) / 4 });
     }
     // a line and its harmonics are one waveform (FSK idling on 1010 is a square wave: its third harmonic alone holds a tenth)
@@ -400,7 +421,13 @@
     for (const l of steady) {
       if (steady.some((b) => b.k < l.k - 1 && Math.round(l.kf / b.kf) >= 2 && isHarmonic(l, b))) continue; // a harmonic
       const family = steady.filter((h) => isHarmonic(h, l)).reduce((a, h) => a + h.share, 0);
-      if (family < 0.5) tones.push(l.kf * binHz);
+      // a square wave (a 1010 preamble, its fundamental half the rate) has a third harmonic a ninth as strong; a tone
+      // (a pilot, CTCSS, a test tone) has next to none. Noise can leave the square wave's family under half
+      const third = steady.find((h) => Math.round(h.kf / l.kf) === 3 && isHarmonic(h, l));
+      if (third && third.share >= l.share / 30) continue;
+      // a tone holds a real part of the frequency's variation (the 19 kHz pilot of broadcast FM 1-3 %): steady lines far
+      // weaker than that are artefacts (a square wave's aliased harmonics, an empty part of the band)
+      if (family < 0.5 && l.share >= MIN_TONE_SHARE) tones.push(l.kf * binHz);
     }
     return tones;
   }
