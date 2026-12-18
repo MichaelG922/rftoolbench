@@ -189,15 +189,23 @@ function readTaps(filePath) {
 
 const nextPow2 = (n) => 2 ** Math.ceil(Math.log2(Math.max(2, n)));
 
-/** H(f) at one frequency (Hz) by direct sum: [re, im]. */
+/** H(f) at one frequency (Hz) by direct sum: [re, im]. e^(jwn) by rotation, set exactly again every 1024 taps (a sine and
+ *  cosine per tap made long filters' measurements slow; the rotation's rounding stays near 1e-13 over a block). */
 function dtft(taps, f, fs) {
-  const w = -2 * Math.PI * f / fs, k = 1 / scaleOf(taps);
+  const w = -2 * Math.PI * f / fs, k = 1 / scaleOf(taps), L = taps.re.length, tr = taps.re, ti = taps.im;
+  const dc = Math.cos(w), ds = Math.sin(w);
   let r = 0, i = 0;
-  for (let n = 0; n < taps.re.length; n++) {
-    const c = Math.cos(w * n), s = Math.sin(w * n), a = taps.re[n] * k, b = taps.im ? taps.im[n] * k : 0;
-    r += a * c - b * s; i += a * s + b * c;
+  for (let n0 = 0; n0 < L; n0 += 1024) {
+    let c = Math.cos(w * n0), s = Math.sin(w * n0);
+    const end = Math.min(L, n0 + 1024);
+    for (let n = n0; n < end; n++) {
+      const a = tr[n], b = ti ? ti[n] : 0;
+      r += a * c - b * s; i += a * s + b * c;
+      const c2 = c * dc - s * ds;
+      s = s * dc + c * ds; c = c2;
+    }
   }
-  return [r, i]; // of the taps over scaleOf(taps)
+  return [r * k, i * k]; // of the taps over scaleOf(taps)
 }
 // worked on taps scaled to a largest of 1, so that tiny and huge gains neither underflow nor overflow; the dB put back
 const scales = new WeakMap();
@@ -220,12 +228,24 @@ function response(taps, fs = 1, points = 0) {
   const N = Math.min(1 << 20, nextPow2(Math.max(points || 0, 4096, 8 * L) * (complex ? 1 : 2)));
   const re = new Float64Array(N), im = new Float64Array(N), nr = new Float64Array(N), ni = new Float64Array(N);
   const g = 1 / scaleOf(taps), gainDb = 20 * Math.log10(scaleOf(taps));
-  for (let n = 0; n < L; n++) {
-    const k = n % N; // (wraps only past 2^20 points, i.e. for 2^17+ complex taps)
-    const a = taps.re[n] * g, b = complex ? taps.im[n] * g : 0;
-    re[k] += a; im[k] += b; nr[k] += n * a; ni[k] += n * b;
+  if (complex) {
+    for (let n = 0; n < L; n++) {
+      const k = n % N; // (wraps only past 2^20 points, i.e. for 2^17+ complex taps)
+      const a = taps.re[n] * g, b = taps.im[n] * g;
+      re[k] += a; im[k] += b; nr[k] += n * a; ni[k] += n * b;
+    }
+    fft(re, im); fft(nr, ni);
+  } else {
+    // real taps: h and n h are both real, so one transform of h + j n h gives both (half the work for long filters)
+    for (let n = 0; n < L; n++) { const a = taps.re[n] * g; re[n % N] += a; im[n % N] += n * a; }
+    fft(re, im);
+    for (let k = 0; k <= N / 2; k++) {
+      const m = (N - k) % N, zr = re[k], zi = im[k], wr = re[m], wi = im[m];
+      // H = (Z[k] + conj Z[N-k]) / 2, G = (Z[k] - conj Z[N-k]) / 2j
+      re[k] = (zr + wr) / 2; im[k] = (zi - wi) / 2;
+      nr[k] = (zi + wi) / 2; ni[k] = -(zr - wr) / 2;
+    }
   }
-  fft(re, im); fft(nr, ni);
   const bins = complex ? N : N / 2 + 1, at = (j) => (complex ? (j + N / 2) % N : j);
   const freq = new Float64Array(bins), magDb = new Float64Array(bins), phase = new Float64Array(bins), groupDelay = new Float64Array(bins);
   let peak = -Infinity;

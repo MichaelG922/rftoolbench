@@ -263,3 +263,28 @@ test('the panel: the editor context menu uses the selection; overlay ids survive
   await panel.receive({ type: 'rate', value: '1e400' });
   assert.ok(/not a sample rate/.test(panel.posted.at(-1).message));
 });
+
+test('speed paths agree with the plain sums: one packed FFT for real taps, DTFT by rotation over 65536 taps', () => {
+  const F = require('../src/dsp/filter');
+  const L = 3001, re = Float64Array.from({ length: L }, (_, n) => Math.sin(0.37 * n) * Math.exp(-((n - 1500) ** 2) / 2e5) + (n === 1500 ? 1 : 0));
+  const real = F.response({ re }, 2e6), cplx = F.response({ re, im: new Float64Array(L) }, 2e6, 2 * (real.freq.length - 1)); // the same bins
+  // the complex path covers -fs/2..fs/2 on the same bin spacing: compare its upper half
+  const off = cplx.freq.length / 2;
+  let worst = 0, worstGd = 0;
+  for (let j = 0; j < real.freq.length - 1; j += 7) {
+    assert.ok(Math.abs(real.freq[j] - cplx.freq[off + j]) < 1e-6);
+    worst = Math.max(worst, Math.abs(real.magDb[j] - cplx.magDb[off + j]));
+    if (Number.isFinite(real.groupDelay[j])) worstGd = Math.max(worstGd, Math.abs(real.groupDelay[j] - cplx.groupDelay[off + j]));
+  }
+  assert.ok(worst < 1e-9 && worstGd < 1e-6, `magnitude ${worst} dB, group delay ${worstGd} samples apart`);
+  // the rotation against sin / cos per tap, on a long filter, at awkward frequencies
+  const N = 65536, long = Float64Array.from({ length: N }, (_, n) => Math.cos(0.001 * n * n) / (1 + n / 1000));
+  for (const f of [0, 1234.567, 333333.3, 999999.9]) {
+    const w = -2 * Math.PI * f / 2e6;
+    let r = 0, i = 0, scale = 0;
+    for (let n = 0; n < N; n++) scale = Math.max(scale, Math.abs(long[n]));
+    for (let n = 0; n < N; n++) { r += long[n] * Math.cos(w * n); i += long[n] * Math.sin(w * n); }
+    const [fr, fi] = F.dtft({ re: long }, f, 2e6);
+    assert.ok(Math.hypot(fr * scale - r, fi * scale - i) < 1e-9 * (1 + Math.hypot(r, i)), `at ${f} Hz: ${fr * scale},${fi * scale} vs ${r},${i}`);
+  }
+});

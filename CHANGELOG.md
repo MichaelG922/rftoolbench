@@ -9,6 +9,8 @@
   rerun behind it in the terminal, so nothing happened until the tool was closed. With terminal shell integration
   (VS Code 1.93+) the rerun now stops the last run (Ctrl+C, or its terminal closed if that fails within 3 s) and starts at
   once. `rftoolbench.rerunStopsRunning` off makes it wait for the last run instead.
+- **Filter response speed:** a 65536-tap filter took about 0.85 s to analyse; now about 0.4 s (real taps' response and
+  group delay from one FFT instead of two; the exact measurements without a sine and cosine per tap). Results unchanged.
 - **A sidecar centre frequency of 0** (what the Metadata dialog writes for "show baseband offsets") was read as unknown:
   the command line refused `--freq` and gave no absolute frequencies, and a frequency guessed from the file name won
   over it. It now means baseband. A sample rate of 0 is still unknown. The Metadata dialog's centre box starts empty
