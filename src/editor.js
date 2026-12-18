@@ -37,7 +37,8 @@ const keyOf = (desc) => runner.norm(desc.key || desc.dataPath);
 const nameOf = (desc) => `${path.basename(desc.dataPath)}${desc.member ? ` [${desc.member}]` : ''}`;
 /** Sizes and change times of a description's files: a compared recording not open in a viewer is read again when they change. */
 function stampOf(desc) {
-  return [desc.dataPath, desc.metaPath, desc.sidecarPath].filter(Boolean).map((p) => { try { const st = fs.statSync(p); return `${st.size}:${st.mtimeMs}`; } catch { return '-'; } }).join('|');
+  // sidecarWrite: an .npz array's own sidecar, which takes over from the whole file's once it is written
+  return [desc.dataPath, desc.metaPath, desc.sidecarPath, desc.sidecarWrite].filter(Boolean).map((p) => { try { const st = fs.statSync(p); return `${st.size}:${st.mtimeMs}`; } catch { return '-'; } }).join('|');
 }
 const JSON_FILTER = { 'Candidates (JSON)': ['json'], 'All files': ['*'] };
 
@@ -144,19 +145,27 @@ class IqEditorProvider {
    *  viewers comparing with it), while a viewer comparing with it is open; so those viewers see its changes. None with
    *  rftoolbench.autoReload off. */
   watchOthers() {
+    if (this.disposed) return;
     const wanted = new Map();
     const open = new Set([...this.documents].filter((d) => d.desc && d.sessions.size).map((d) => keyOf(d.desc)));
     if (vscode.workspace.getConfiguration('rftoolbench').get('autoReload', true)) {
       for (const [k, e] of this.compares) if (open.has(k) && !open.has(e.other)) wanted.set(e.other, e);
     }
-    for (const [key, w] of this.otherWatchers) if (!wanted.has(key)) { w.dispose(); this.otherWatchers.delete(key); this.otherDescs.delete(key); }
+    // A hand-over (its viewer opened or closed) can fall inside a watcher's settling time, losing a change; and a viewer's
+    // description can hold metadata entered for the session, which the file's does not: the comparers read it again
+    const handedOver = [];
+    for (const [key, w] of this.otherWatchers) if (!wanted.has(key)) { w.dispose(); this.otherWatchers.delete(key); this.otherDescs.delete(key); handedOver.push(key); }
     for (const [key, e] of wanted) {
       if (this.otherWatchers.has(key)) continue;
+      const cached = this.otherDescs.get(key);
+      if (cached) cached.stamp = null; // read it again
+      handedOver.push(key);
       let paths;
       // unreadable now: watch for it to come back, metadata too
       try { paths = watchedPaths(this.describeOther(e)); } catch { paths = [e.path, e.path.replace(/\.sigmf-data$/i, '.sigmf-meta'), `${e.path}.meta.json`]; }
       this.otherWatchers.set(key, new RecordingWatcher(paths, () => this.othersChanged(key)));
     }
+    for (const key of handedOver) this.othersChanged(key);
   }
   /** Recording `key`'s description changed: the viewers comparing with it see the new one (its centre, rate, length). */
   othersChanged(key) {
@@ -629,6 +638,7 @@ class IqEditorProvider {
   }
 
   dispose() {
+    this.disposed = true;
     this.stopRerun();
     for (const w of this.otherWatchers.values()) w.dispose();
     this.otherWatchers.clear();

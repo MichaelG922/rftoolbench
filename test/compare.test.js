@@ -379,3 +379,53 @@ test('editor: clearing while the offset box is open stays cleared; comparing wit
   fs.utimesSync(third, later, later);
   assert.ok(Math.abs((await spectrumPeak(2)) - (100e6 + 400e3)) < 5e3, 'the new file, not the old handle');
 });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Found in review of afae7ce: a change within a watcher's settling time was lost when the compared recording's viewer closed or
+// opened (the watcher handing over was disposed with its report pending); and a disposed provider made watchers again.
+test('Compare With: a change made just before the compared viewer closes or opens still reaches the comparer', async (t) => {
+  const stubs = require('./vscode-stub');
+  const stub = stubs.create(), uninstall = stubs.install(stub);
+  for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k];
+  const { IqEditorProvider } = require('../src/editor');
+  const { Pool: StubPool } = require('../src/dsp/pool');
+  const formats = require('../src/iq/formats');
+  const pool = new StubPool(1);
+  const provider = new IqEditorProvider({ workspaceState: stubs.memento(), globalState: stubs.memento(), extensionUri: stub.vscode.Uri.file('/ext') }, pool);
+  t.after(() => { provider.dispose(); pool.dispose(); uninstall(); });
+  const dir = tmpdir(), n = 4096;
+  const a = path.join(dir, 'a.cf32');
+  fs.writeFileSync(a, Buffer.alloc(n * 8));
+  writeSidecar(`${a}.meta.json`, { sample_rate_hz: 1e6, center_frequency_hz: 100e6 });
+  const b = path.join(dir, 'b.sigmf-meta');
+  fs.writeFileSync(path.join(dir, 'b.sigmf-data'), Buffer.alloc(n * 8));
+  const setB = (fc) => fs.writeFileSync(b, JSON.stringify({ global: { 'core:datatype': 'cf32_le', 'core:sample_rate': 1e6 }, captures: [{ 'core:sample_start': 0, 'core:frequency': fc }], annotations: [] }));
+  setB(101e6);
+  const open = (file) => {
+    const document = { uri: stub.vscode.Uri.file(file), desc: formats.describe(file), sessions: new Set() };
+    const panel = stub.vscode.window.createWebviewPanel('rftoolbench.iqViewer', 'x');
+    panel.active = true; panel.onDidChangeViewState = () => ({ dispose() {} });
+    provider.showViewer(document, panel);
+    return { document, panel, fc: () => { const m = panel.posted.filter((x) => x.type === 'compare').pop(); return m && m.info && m.info.centerFreq; } };
+  };
+  const A = open(a);
+  let B = open(b);
+  provider.active = A.document;
+  stub.answers.quickPick.push((items) => items.find((i) => i.mode === 'trace'));
+  await provider.compareWith(stub.vscode.Uri.file(b), A.document);
+  await sleep(1000); // the watchers' first polls
+  setB(101.1e6);
+  await sleep(350); // B's watcher saw it and is settling
+  B.panel.dispose();
+  await sleep(2500);
+  assert.strictEqual(A.fc(), 101.1e6, 'closed while settling');
+  setB(101.2e6);
+  await sleep(350);
+  B = open(b);
+  await sleep(2500);
+  assert.strictEqual(A.fc(), 101.2e6, 'opened while settling');
+  provider.dispose();
+  B.panel.dispose(); // after dispose: nothing is watched again
+  assert.strictEqual(provider.otherWatchers.size, 0);
+});
