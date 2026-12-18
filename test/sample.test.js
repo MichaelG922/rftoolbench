@@ -15,6 +15,31 @@ const RECORDING = /\.(sigmf-meta|wav|sdriq|cu8|cs8|ci8|cs16|ci16|sc16|cf32|fc32|
 const files = fs.existsSync(DIR) ? fs.readdirSync(DIR).filter((f) => RECORDING.test(f)).sort() : [];
 const skip = !files.length && 'no recordings in sample/';
 
+/** A recording's expectations ({} without a file), checked: an object of known keys, a box of time / freq strings. */
+function expectations(file) {
+  const p = file.replace(RECORDING, '.expect.json');
+  if (!fs.existsSync(p)) return {};
+  const e = JSON.parse(fs.readFileSync(p, 'utf8')), name = path.basename(p);
+  assert.ok(e && typeof e === 'object' && !Array.isArray(e), `${name}: an object`);
+  const unknown = Object.keys(e).filter((k) => !['note', 'symbol_rate', 'occupied_bandwidth_hz', 'box'].includes(k));
+  assert.deepStrictEqual(unknown, [], `${name}: unknown keys (symbol_rate, occupied_bandwidth_hz, box, note)`);
+  if ('symbol_rate' in e) assert.ok(e.symbol_rate === null || e.symbol_rate > 0, `${name}: symbol_rate null or Hz`);
+  if ('occupied_bandwidth_hz' in e) assert.ok(Array.isArray(e.occupied_bandwidth_hz) && e.occupied_bandwidth_hz.length === 2 && e.occupied_bandwidth_hz.every(Number.isFinite), `${name}: occupied_bandwidth_hz [lo, hi]`);
+  if ('box' in e) {
+    assert.ok(e.box && typeof e.box === 'object' && !Array.isArray(e.box), `${name}: box {time, freq}`);
+    assert.deepStrictEqual(Object.keys(e.box).filter((k) => !['time', 'freq'].includes(k) || typeof e.box[k] !== 'string'), [], `${name}: box {time: "T0:T1", freq: "LO:HI"} (strings)`);
+  }
+  return e;
+}
+
+test('sample/: every .expect.json is well formed and belongs to a recording', { skip: !fs.existsSync(DIR) && 'no sample/' }, () => {
+  const stems = new Set(files.map((f) => f.replace(RECORDING, '')));
+  for (const f of fs.readdirSync(DIR).filter((x) => x.endsWith('.expect.json'))) {
+    assert.ok(stems.has(f.slice(0, -'.expect.json'.length)), `${f}: no recording of that name beside it`);
+    expectations(path.join(DIR, f.slice(0, -'.expect.json'.length) + '.cs8')); // (any recording extension: only the stem counts)
+  }
+});
+
 /** Runs the CLI -> {code, out, err}. */
 function run(...argv) {
   let out = '', err = '';
@@ -30,9 +55,7 @@ test('sample/: every recording is described, measured and rendered', { skip }, a
       const file = path.join(DIR, f), desc = formats.describe(file);
       if (desc.missing.length) continue; // needs --sample-rate etc.: nothing to check without them
       assert.ok(desc.sampleRate > 0 && desc.sampleCount > 0, f);
-      // an expectation file that does not parse is an error, not a silent "no expectations"
-      const expectPath = file.replace(RECORDING, '.expect.json');
-      const expect = fs.existsSync(expectPath) ? JSON.parse(fs.readFileSync(expectPath, 'utf8')) : {};
+      const expect = expectations(file); // (checked by the test above too, metadata or not)
       const box = [...(expect.box && expect.box.time ? ['--time', expect.box.time] : []), ...(expect.box && expect.box.freq ? ['--freq', expect.box.freq] : [])];
       checked++;
       const m = await run('measure', file, ...box);
