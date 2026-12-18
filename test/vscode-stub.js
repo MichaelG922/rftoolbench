@@ -4,13 +4,13 @@
 // is sent with /bin/sh in its cwd, as the real one would.
 const Module = require('module');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, spawn } = require('child_process');
 
 function create() {
   const log = { info: [], warn: [], error: [], quickPick: [], commands: [], sent: [], status: [], terminals: [] };
   const answers = { info: [], quickPick: [], input: [] };
   const settings = {};
-  const saveListeners = new Set();
+  const saveListeners = new Set(), endListeners = new Set();
   const take = (q, items) => {
     const a = q.shift();
     return typeof a === 'function' ? a(items) : a;
@@ -27,6 +27,8 @@ function create() {
     StatusBarAlignment: { Left: 1, Right: 2 },
     env: { shell: '/bin/sh', clipboard: { writeText: async (t) => { log.clipboard = t; } } },
     window: {
+      onDidEndTerminalShellExecution: (fn) => { endListeners.add(fn); return disposable(() => endListeners.delete(fn)); },
+      onDidChangeTerminalShellIntegration: () => disposable(),
       showInformationMessage: async (msg, ...buttons) => { log.info.push(msg); return take(answers.info, buttons); },
       showWarningMessage: async (msg) => { log.warn.push(msg); },
       showErrorMessage: async (msg) => { log.error.push(msg); },
@@ -34,13 +36,32 @@ function create() {
       showInputBox: async () => take(answers.input),
       setStatusBarMessage: () => disposable(),
       withProgress: (opts, fn) => fn({ report: () => {} }, { onCancellationRequested: () => disposable() }),
+      // With stub.shellIntegration on, a terminal has shell integration (VS Code 1.93+): executeCommand runs the command in
+      // the background in its own process group, ended executions are announced, Ctrl+C (sendText('\x03', false))
+      // interrupts the group and dispose kills it. Without, sendText runs the command to its end before returning.
       createTerminal: (opts) => {
+        let child = null;
         const t = {
           name: opts.name, cwd: opts.cwd, exitStatus: undefined, shown: 0,
           show: () => { t.shown++; },
-          sendText: (text) => { log.sent.push(text); execSync(text, { cwd: opts.cwd, shell: '/bin/sh', stdio: 'pipe' }); },
-          dispose: () => { t.exitStatus = { code: 0 }; },
+          sendText: (text, newline = true) => {
+            if (text === '\x03' && !newline) { log.interrupts = (log.interrupts || 0) + 1; if (child) try { process.kill(-child.pid, 'SIGINT'); } catch { /* gone */ } return; }
+            log.sent.push(text); execSync(text, { cwd: opts.cwd, shell: '/bin/sh', stdio: 'pipe' });
+          },
+          dispose: () => { t.exitStatus = { code: 0 }; if (child) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } },
         };
+        if (stub.shellIntegration) {
+          t.shellIntegration = {
+            executeCommand: (text) => {
+              log.sent.push(text);
+              const execution = { commandLine: { value: text } };
+              child = spawn('/bin/sh', ['-c', text], { cwd: opts.cwd, stdio: 'ignore', detached: true });
+              const me = child;
+              me.on('exit', (code) => { if (child === me) child = null; for (const fn of [...endListeners]) fn({ terminal: t, execution, exitCode: code }); });
+              return execution;
+            },
+          };
+        }
         log.terminals.push(t);
         return t;
       },
@@ -81,7 +102,8 @@ function create() {
   /** Simulates saving a text file. */
   const save = (file) => { for (const fn of saveListeners) fn({ uri: Uri.file(file) }); };
   const textDocument = (file) => ({ uri: Uri.file(file), isUntitled: false });
-  return { vscode, log, answers, settings, save, textDocument, saveListeners };
+  const stub = { vscode, log, answers, settings, save, textDocument, saveListeners, shellIntegration: false };
+  return stub;
 }
 
 /** Makes require('vscode') return `stub.vscode` until the returned function is called. */

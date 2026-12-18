@@ -209,3 +209,50 @@ test('a failed first run leaves nothing behind; a placeholder the shell cannot t
   assert.strictEqual(h.extractions(), 0, 'refused before extracting');
   assert.deepStrictEqual(fs.readdirSync(odd), [], 'its folder removed');
 });
+
+// A rerun used to queue behind a tool still running in the terminal (a GUI, a long job): with shell integration it now stops
+// it (Ctrl+C, then a new terminal if Ctrl+C does not work), or with rerunStopsRunning off waits for it to end.
+for (const mode of ['stops', 'closes', 'waits']) {
+  test(`rerun on save while the tool still runs: ${mode === 'stops' ? 'Ctrl+C stops it' : mode === 'closes' ? 'a tool ignoring Ctrl+C has its terminal closed' : 'with rerunStopsRunning off, the rerun waits'}`, async (t) => {
+    const command = { stops: 'sleep 20; cp ${data} ${output}', closes: "trap '' INT; sleep 20; cp ${data} ${output}", waits: 'sleep 2.5; cp ${data} ${output}' }[mode];
+    const h = harness(t, { tool: { name: 'slow', command } });
+    h.stub.shellIntegration = true;
+    if (mode === 'waits') h.stub.settings.rerunStopsRunning = false;
+    t.after(() => h.stub.log.terminals.forEach((term) => term.dispose()));
+    const script = path.join(h.dir, 'tool.py');
+    fs.writeFileSync(script, '');
+    h.stub.vscode.workspace.textDocuments = [h.stub.textDocument(script)];
+    h.stub.answers.info.push('Rerun on save');
+    h.stub.answers.quickPick.push((items) => items.find((i) => i.file === path.resolve(script)));
+    const t0 = Date.now();
+    await h.provider.runTool(h.document, BOX);
+    assert.ok(Date.now() - t0 < 5000, 'the first run does not wait for the tool');
+    assert.strictEqual(h.stub.log.sent.length, 1);
+    await sleep(300);
+    h.stub.save(script);
+    if (mode === 'stops') {
+      await sleep(1200);
+      assert.strictEqual(h.stub.log.interrupts, 1);
+      assert.strictEqual(h.stub.log.sent.length, 2, 'the rerun started at once');
+      assert.strictEqual(h.stub.log.terminals.length, 1, 'in the same terminal');
+    } else if (mode === 'closes') {
+      await sleep(1200);
+      assert.strictEqual(h.stub.log.sent.length, 1, 'waiting for Ctrl+C to work');
+      await sleep(3000);
+      assert.strictEqual(h.stub.log.interrupts, 1);
+      assert.strictEqual(h.stub.log.sent.length, 2, 'then the rerun started');
+      assert.strictEqual(h.stub.log.terminals.length, 2, 'in a new terminal');
+      assert.ok(h.stub.log.terminals[0].exitStatus, 'the old one closed');
+    } else {
+      await sleep(700);
+      h.stub.save(script); h.stub.save(script); // more saves while it waits: one more run
+      await sleep(600);
+      assert.strictEqual(h.stub.log.sent.length, 1, 'not while the last still runs');
+      assert.ok(!h.stub.log.interrupts, 'and not stopped');
+      await sleep(4500);
+      assert.strictEqual(h.stub.log.sent.length, 3, 'one rerun after it ended, then one for the saves made meanwhile');
+      assert.ok(fs.existsSync(path.join(path.dirname(h.stub.log.sent[0].split(' ').pop()), 'output.cf32')), 'the first run finished');
+    }
+    assert.deepStrictEqual(h.stub.log.error, []);
+  });
+}

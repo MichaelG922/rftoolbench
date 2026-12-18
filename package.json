@@ -284,6 +284,11 @@
           ],
           "markdownDescription": "Largest FFT the automatic resolution may pick when zoomed in on frequency. Larger sizes resolve narrower signals but cost more memory and time per row."
         },
+        "rftoolbench.rerunStopsRunning": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "With *Rerun on save*, a save while the tool's last run is still going stops it (Ctrl+C; its terminal is closed if that does not stop it within 3 s) and starts the new run, rather than queueing the new run behind it. Needs VS Code's terminal shell integration (VS Code 1.93+, bash / zsh / fish / PowerShell); without it, runs queue."
+        },
         "rftoolbench.autoReload": {
           "type": "boolean",
           "default": true,

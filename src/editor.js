@@ -34,6 +34,20 @@ const rememberView = () => vscode.workspace.getConfiguration('rftoolbench').get(
 const { samePath } = runner;
 /** A recording's identity for Compare With: its file and, in an .npz, its array. */
 const keyOf = (desc) => runner.norm(desc.key || desc.dataPath);
+const RERUN_STOP_MS = 3000; // a rerun waits this long for Ctrl+C to stop the last command before closing its terminal
+const INTEGRATION_WAIT_MS = 3000; // and a new terminal this long for its shell integration
+
+/** The terminal's shell integration, waiting for a new terminal's to start; null when it has none (an old VS Code, a shell it
+ *  does not support). A terminal found without it once is not waited for again. */
+async function shellIntegration(terminal) {
+  if (terminal.shellIntegration) return terminal.shellIntegration;
+  if (terminal.rftbNoIntegration || !vscode.window.onDidChangeTerminalShellIntegration) return null;
+  return new Promise((resolve) => {
+    const done = (v) => { clearTimeout(timer); sub.dispose(); if (!v) terminal.rftbNoIntegration = true; resolve(v); };
+    const sub = vscode.window.onDidChangeTerminalShellIntegration((e) => { if (e.terminal === terminal) done(e.shellIntegration); });
+    const timer = setTimeout(() => done(terminal.shellIntegration || null), INTEGRATION_WAIT_MS);
+  });
+}
 const nameOf = (desc) => `${path.basename(desc.dataPath)}${desc.member ? ` [${desc.member}]` : ''}`;
 /** Sizes and change times of a description's files: a compared recording not open in a viewer is read again when they change. */
 function stampOf(desc) {
@@ -555,14 +569,48 @@ class IqEditorProvider {
       const command = tools.expand(run.tool.command, tools.variables(run.done, run.candidate, desc, output), tools.shellKind(vscode.env.shell));
       if (usesOutput) this.watchOutput(run, output);
       touch(run.dir);
-      if (!run.terminal || run.terminal.exitStatus !== undefined) run.terminal = vscode.window.createTerminal({ name: `RF Toolbench: ${run.tool.name}`, cwd: run.dir });
-      run.terminal.show(true);
-      run.terminal.sendText(command);
+      await this.sendToTerminal(run, command);
       return true;
     } catch (e) {
       if (e.message !== 'cancelled') vscode.window.showErrorMessage(`RF Toolbench: ${run.tool.name}: ${e.message}`);
       return false;
     }
+  }
+
+  /** Sends `command` to the run's terminal (a new one if it was closed). With shell integration (VS Code 1.93+ and a shell it
+   *  supports) the run knows when its command ends, and a rerun stops the last command if it is still running -- Ctrl+C, and
+   *  a new terminal if that does not stop it in 3 s -- instead of queueing behind it (rftoolbench.rerunStopsRunning).
+   *  Off, the rerun waits for the last to end. Without shell integration, the command is typed into the terminal, which runs it
+   *  after the last one ends. */
+  async sendToTerminal(run, command) {
+    const W = vscode.window;
+    if (run.execution && !vscode.workspace.getConfiguration('rftoolbench').get('rerunStopsRunning', true)) {
+      await new Promise((resolve) => { run.onEnded = resolve; }); // queued: saves meanwhile make one more run (SaveBinding)
+    } else if (run.execution) {
+      const ended = new Promise((resolve) => { run.onEnded = resolve; });
+      run.terminal.sendText('\x03', false);
+      const stopped = await Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve(false), RERUN_STOP_MS))]);
+      if (stopped === false && run.execution) { // ignores Ctrl+C (a GUI, a trap): its terminal goes, taking it along
+        run.terminal.dispose();
+        run.terminal = null;
+        run.execution = null;
+      }
+    }
+    if (!run.terminal || run.terminal.exitStatus !== undefined) {
+      run.terminal = W.createTerminal({ name: `RF Toolbench: ${run.tool.name}`, cwd: run.dir });
+      run.execution = null;
+    }
+    run.terminal.show(true);
+    const integration = await shellIntegration(run.terminal);
+    if (!integration || !W.onDidEndTerminalShellExecution) { run.terminal.sendText(command); return; }
+    const execution = integration.executeCommand(command);
+    run.execution = execution;
+    const sub = W.onDidEndTerminalShellExecution((e) => {
+      if (e.execution !== execution) return;
+      sub.dispose();
+      if (run.execution === execution) run.execution = null;
+      if (run.onEnded) { const fn = run.onEnded; run.onEnded = null; fn(true); }
+    });
   }
 
   /** Opens the tool's ${output} beside the recording once it is written and reads (a SigMF output once both of its files are
