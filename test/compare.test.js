@@ -205,6 +205,49 @@ test('the command: compare, open beside linked, playhead and zoom follow, offset
   assert.strictEqual(B.panel.posted.filter((m) => m.type === 'linkTime').length, 2, 'not linked: nothing relayed');
 });
 
+test('the compared recording changes (its metadata edited, open or not): the viewers comparing with it see it', async (t) => {
+  const stubs = require('./vscode-stub');
+  const stub = stubs.create(), uninstall = stubs.install(stub);
+  for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k];
+  const { IqEditorProvider } = require('../src/editor');
+  const { Pool: StubPool } = require('../src/dsp/pool');
+  const { describe: describe2 } = require('../src/iq/formats');
+  const pool = new StubPool(1);
+  const provider = new IqEditorProvider({ workspaceState: stubs.memento(), globalState: stubs.memento(), extensionUri: stub.vscode.Uri.file('/ext') }, pool);
+  t.after(() => { provider.dispose(); pool.dispose(); uninstall(); });
+  const dir = tmpdir(), a = source(dir), b = await extracted(dir, a);
+  const open = (desc) => {
+    const document = { uri: stub.vscode.Uri.file(desc.metaPath || desc.dataPath), desc: describe2(desc.metaPath || desc.dataPath), sessions: new Set() };
+    const panel = stub.vscode.window.createWebviewPanel('rftoolbench.iqViewer', 'x');
+    panel.active = true; panel.onDidChangeViewState = () => ({ dispose() {} });
+    provider.showViewer(document, panel);
+    return { document, panel, last: (type) => panel.posted.filter((m) => m.type === type).pop() };
+  };
+  const A = open(a);
+  // a trace only: b is not open in a viewer, so only the comparison's own watcher sees it change
+  stub.answers.quickPick.push((items) => items.find((i) => i.mode === 'trace'));
+  await provider.compareWith(stub.vscode.Uri.file(b.metaPath), A.document);
+  assert.strictEqual(A.last('compare').info.centerFreq, 100.2e6);
+  assert.strictEqual(provider.otherWatchers.size, 1);
+  const meta = JSON.parse(fs.readFileSync(b.metaPath, 'utf8'));
+  meta.captures[0]['core:frequency'] = 100.3e6;
+  fs.writeFileSync(b.metaPath, JSON.stringify(meta));
+  const until = Date.now() + 5000;
+  while (A.last('compare').info.centerFreq !== 100.3e6 && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+  assert.strictEqual(A.last('compare').info.centerFreq, 100.3e6, 'the new centre reached the viewer comparing with it');
+  // b opened and its description replaced (Metadata..., a reload): A sees it at once
+  const B = open(b);
+  const before = A.panel.posted.filter((m) => m.type === 'compare').length;
+  meta.captures[0]['core:frequency'] = 100.25e6;
+  fs.writeFileSync(b.metaPath, JSON.stringify(meta));
+  await provider.reloadDocument(B.document);
+  assert.ok(A.panel.posted.filter((m) => m.type === 'compare').length > before);
+  assert.strictEqual(A.last('compare').info.centerFreq, 100.25e6);
+  // the comparison stops: its watcher goes
+  await A.panel.receive({ type: 'compareClear' });
+  assert.strictEqual(provider.otherWatchers.size, 0);
+});
+
 // ---- regressions found in review ----
 
 test('the other recording\'s FFT is capped by the setting and by its length', () => {

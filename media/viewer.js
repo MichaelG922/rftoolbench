@@ -36,7 +36,7 @@
   // Compare With: the other recording ({name, by, offset, time, freq, notes, linked, linkZoom}) and its spectrum at the playhead
   // (like reference, or {why} when it holds nothing there)
   let compared = null, compareTrace = null;
-  const link = { applying: false, last: 0, timer: null };
+  const link = { applying: false, last: 0, timer: null, viewLast: 0, viewTimer: null };
   let mask = null; // {points: [{f (absolute Hz), db}], binHz}: levels are per bin at binHz, moved by 10 log10 of other bin widths
   let maskDrag = null;
   const scan = { reqId: 0, running: false, events: [], selected: -1, show: true };
@@ -1296,9 +1296,18 @@
     const wait = 50 - (performance.now() - link.last);
     if (wait > 0) link.timer = setTimeout(send, wait); else send();
   }
+  /** Linked zoom: this one's view to the other, at most 20 times a second while dragging or wheeling (the last one always
+   *  sent, after the gesture stops). */
   function linkView() {
     if (!compared || !compared.linkZoom || link.applying || !view) return;
-    vscode.postMessage({ type: 'linkView', t0: view.t0, t1: view.t1, f0: absFreq(view.f0), f1: absFreq(view.f1) });
+    const send = () => {
+      link.viewTimer = null; link.viewLast = performance.now();
+      if (!compared || !compared.linkZoom || !view) return;
+      vscode.postMessage({ type: 'linkView', t0: view.t0, t1: view.t1, f0: absFreq(view.f0), f1: absFreq(view.f1) });
+    };
+    if (link.viewTimer) return;
+    const wait = 50 - (performance.now() - (link.viewLast || 0));
+    if (wait > 0) link.viewTimer = setTimeout(send, wait); else send();
   }
   function applyLinked(fn) { link.applying = true; try { fn(); } finally { link.applying = false; } }
   function onLinkTime(t) {

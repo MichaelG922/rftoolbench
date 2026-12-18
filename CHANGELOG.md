@@ -8,6 +8,9 @@
   over it. It now means baseband. A sample rate of 0 is still unknown. The Metadata dialog's centre box starts empty
   when no centre is known and may be left empty (unknown, not saved); it used to be filled with 0 and need an answer.
 - **Command line: output that cannot be written** (a full disk) ended in a stack trace; now one line and exit 1.
+- **Compare With:** a change to the compared recording (its metadata edited, or its files rewritten, whether or not it is
+  open in a viewer) now reaches the viewers comparing with it; before, they kept its old centre, rate and length until
+  reopened. Linked zoom sends at most 20 updates a second while dragging, like the linked playhead.
 
 ### Added
 - **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,

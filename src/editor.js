@@ -80,6 +80,7 @@ class IqEditorProvider {
     // A linked pair has an entry each way, the offsets opposite.
     this.compares = new Map();
     this.otherDescs = new Map(); // dataPath -> {desc, stamp}: a compared recording not open in a viewer
+    this.otherWatchers = new Map(); // dataPath -> RecordingWatcher on a compared recording, while anything compares with it
   }
 
   // ---------------------------------------------------------------- Compare With
@@ -137,6 +138,24 @@ class IqEditorProvider {
     }
     if (entry) this.compares.set(key, entry); else this.compares.delete(key);
     this.refreshCompare(key);
+    this.watchOthers();
+  }
+  /** A watcher on each compared recording (open in a viewer or not: one that is not has no watcher of its own), so the viewers
+   *  comparing with it see its changes; none on recordings nothing compares with any more. */
+  watchOthers() {
+    const wanted = new Map();
+    if (vscode.workspace.getConfiguration('rftoolbench').get('autoReload', true)) for (const e of this.compares.values()) wanted.set(e.other, e);
+    for (const [key, w] of this.otherWatchers) if (!wanted.has(key)) { w.dispose(); this.otherWatchers.delete(key); this.otherDescs.delete(key); }
+    for (const [key, e] of wanted) {
+      if (this.otherWatchers.has(key)) continue;
+      let paths;
+      try { paths = watchedPaths(this.describeOther(e)); } catch { paths = [e.path]; } // unreadable now: watch for it to come back
+      this.otherWatchers.set(key, new RecordingWatcher(paths, () => this.othersChanged(key)));
+    }
+  }
+  /** Recording `key`'s description changed: the viewers comparing with it see the new one (its centre, rate, length). */
+  othersChanged(key) {
+    for (const [k, e] of this.compares) if (e.other === key) this.refreshCompare(k);
   }
   refreshCompare(key) {
     for (const d of this.documents) if (d.desc && keyOf(d.desc) === key) for (const s of d.sessions) this.applyCompare(d, s);
@@ -270,6 +289,7 @@ class IqEditorProvider {
         if (desc.missing.length) desc = (await promptMetadata(desc)) || desc;
         document.desc = desc;
         document.error = null;
+        this.othersChanged(keyOf(desc));
         sub.dispose();
         this.showViewer(document, panel);
       } else if (m.type === 'openMeta' && metaPath) {
@@ -489,6 +509,7 @@ class IqEditorProvider {
       document.desc = desc;
       this.pool.closeFiles(desc.dataPath);
       for (const s of document.sessions || []) s.reload();
+      this.othersChanged(keyOf(desc));
     }
     return { document, desc, stamp: recordingStamp(desc) };
   }
@@ -601,6 +622,8 @@ class IqEditorProvider {
 
   dispose() {
     this.stopRerun();
+    for (const w of this.otherWatchers.values()) w.dispose();
+    this.otherWatchers.clear();
   }
 
   /** Starts watching an open recording's files (rftoolbench.autoReload), once per document. */
@@ -626,6 +649,7 @@ class IqEditorProvider {
     document.desc = desc;
     if (document.watcher) document.watcher.setPaths(watchedPaths(desc));
     for (const s of document.sessions) s.reload();
+    this.othersChanged(keyOf(desc));
   }
 
   // ---------------------------------------------------------------- ground truth
@@ -694,6 +718,7 @@ class IqEditorProvider {
     document.desc = desc;
     if (document.watcher) { document.watcher.setPaths(watchedPaths(desc)); document.watcher.mute(); } // its sidecar write is shown already
     for (const s of document.sessions) s.init();
+    this.othersChanged(keyOf(desc));
   }
 }
 
