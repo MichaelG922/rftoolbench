@@ -10,7 +10,7 @@ function create() {
   const log = { info: [], warn: [], error: [], quickPick: [], commands: [], sent: [], status: [], terminals: [] };
   const answers = { info: [], quickPick: [], input: [] };
   const settings = {};
-  const saveListeners = new Set(), endListeners = new Set();
+  const saveListeners = new Set(), endListeners = new Set(), closeListeners = new Set();
   const take = (q, items) => {
     const a = q.shift();
     return typeof a === 'function' ? a(items) : a;
@@ -29,6 +29,7 @@ function create() {
     window: {
       onDidEndTerminalShellExecution: (fn) => { endListeners.add(fn); return disposable(() => endListeners.delete(fn)); },
       onDidChangeTerminalShellIntegration: () => disposable(),
+      onDidCloseTerminal: (fn) => { closeListeners.add(fn); return disposable(() => closeListeners.delete(fn)); },
       showInformationMessage: async (msg, ...buttons) => { log.info.push(msg); return take(answers.info, buttons); },
       showWarningMessage: async (msg) => { log.warn.push(msg); },
       showErrorMessage: async (msg) => { log.error.push(msg); },
@@ -38,7 +39,8 @@ function create() {
       withProgress: (opts, fn) => fn({ report: () => {} }, { onCancellationRequested: () => disposable() }),
       // With stub.shellIntegration on, a terminal has shell integration (VS Code 1.93+): executeCommand runs the command in
       // the background in its own process group, ended executions are announced, Ctrl+C (sendText('\x03', false))
-      // interrupts the group and dispose kills it. Without, sendText runs the command to its end before returning.
+      // interrupts the group. Closing the terminal (dispose, as the user's close) kills it and, as in VS Code, announces the
+      // close but no end of the command running in it. Without, sendText runs the command to its end before returning.
       createTerminal: (opts) => {
         let child = null;
         const t = {
@@ -48,7 +50,12 @@ function create() {
             if (text === '\x03' && !newline) { log.interrupts = (log.interrupts || 0) + 1; if (child) try { process.kill(-child.pid, 'SIGINT'); } catch { /* gone */ } return; }
             log.sent.push(text); execSync(text, { cwd: opts.cwd, shell: '/bin/sh', stdio: 'pipe' });
           },
-          dispose: () => { t.exitStatus = { code: 0 }; if (child) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } },
+          dispose: () => {
+            if (t.exitStatus) return;
+            t.exitStatus = { code: 0 };
+            if (child) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
+            for (const fn of [...closeListeners]) fn(t);
+          },
         };
         if (stub.shellIntegration) {
           t.shellIntegration = {
@@ -57,7 +64,7 @@ function create() {
               const execution = { commandLine: { value: text } };
               child = spawn('/bin/sh', ['-c', text], { cwd: opts.cwd, stdio: 'ignore', detached: true });
               const me = child;
-              me.on('exit', (code) => { if (child === me) child = null; for (const fn of [...endListeners]) fn({ terminal: t, execution, exitCode: code }); });
+              me.on('exit', (code) => { if (child === me) child = null; if (!t.exitStatus) for (const fn of [...endListeners]) fn({ terminal: t, execution, exitCode: code }); });
               return execution;
             },
           };
@@ -102,7 +109,7 @@ function create() {
   /** Simulates saving a text file. */
   const save = (file) => { for (const fn of saveListeners) fn({ uri: Uri.file(file) }); };
   const textDocument = (file) => ({ uri: Uri.file(file), isUntitled: false });
-  const stub = { vscode, log, answers, settings, save, textDocument, saveListeners, shellIntegration: false };
+  const stub = { vscode, log, answers, settings, save, textDocument, saveListeners, shellIntegration: false, listening: () => ({ end: endListeners.size, close: closeListeners.size }) };
   return stub;
 }
 

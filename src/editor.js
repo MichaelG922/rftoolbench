@@ -37,11 +37,35 @@ const keyOf = (desc) => runner.norm(desc.key || desc.dataPath);
 const RERUN_STOP_MS = 3000; // a rerun waits this long for Ctrl+C to stop the last command before closing its terminal
 const INTEGRATION_WAIT_MS = 3000; // and a new terminal this long for its shell integration
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Whether the run's last command (sent with shell integration) is still running in its terminal. */
+const running = (run) => !!(run.execution && run.terminal && run.terminal.exitStatus === undefined);
+
+/** Follows `execution` in `terminal` until it ends or the terminal closes (VS Code then announces no end): run.execution
+ *  and run.executionDone (settling then) are cleared, the listeners dropped. */
+function track(run, terminal, execution) {
+  let settle;
+  const done = new Promise((resolve) => { settle = resolve; });
+  const finish = () => {
+    end.dispose(); close.dispose();
+    if (run.execution === execution) { run.execution = null; run.executionDone = null; }
+    settle();
+  };
+  const end = vscode.window.onDidEndTerminalShellExecution((e) => { if (e.execution === execution) finish(); });
+  const close = vscode.window.onDidCloseTerminal ? vscode.window.onDidCloseTerminal((t) => { if (t === terminal) finish(); }) : { dispose() {} };
+  run.execution = execution;
+  run.executionDone = done;
+}
+
 /** The terminal's shell integration, waiting for a new terminal's to start; null when it has none (an old VS Code, a shell it
- *  does not support). A terminal found without it once is not waited for again. */
+ *  does not support, cmd.exe, or turned off in the settings: not waited for). A terminal found without it once is not waited
+ *  for again. */
 async function shellIntegration(terminal) {
   if (terminal.shellIntegration) return terminal.shellIntegration;
   if (terminal.rftbNoIntegration || !vscode.window.onDidChangeTerminalShellIntegration) return null;
+  if (vscode.workspace.getConfiguration('terminal.integrated').get('shellIntegration.enabled', true) === false
+    || /(^|[\\/])cmd(\.exe)?$/i.test(vscode.env.shell || '')) return null;
   return new Promise((resolve) => {
     const done = (v) => { clearTimeout(timer); sub.dispose(); if (!v) terminal.rftbNoIntegration = true; resolve(v); };
     const sub = vscode.window.onDidChangeTerminalShellIntegration((e) => { if (e.terminal === terminal) done(e.shellIntegration); });
@@ -547,7 +571,7 @@ class IqEditorProvider {
   /** Runs `run` ({document, candidate, tool, dir}): extracts the box (again only when the recording changed, or the extraction
    *  is gone), fills in the placeholders and sends the command to the run's terminal (a new one if it was closed).
    *  -> false on failure. */
-  async launchTool(run) {
+  async launchTool(run, { rerun = false } = {}) {
     try {
       const { document, desc, stamp } = this.runRecording(run);
       const { options } = this.extractSetup(document);
@@ -569,8 +593,7 @@ class IqEditorProvider {
       const command = tools.expand(run.tool.command, tools.variables(run.done, run.candidate, desc, output), tools.shellKind(vscode.env.shell));
       if (usesOutput) this.watchOutput(run, output);
       touch(run.dir);
-      await this.sendToTerminal(run, command);
-      return true;
+      return await this.sendToTerminal(run, command, { rerun });
     } catch (e) {
       if (e.message !== 'cancelled') vscode.window.showErrorMessage(`RF Toolbench: ${run.tool.name}: ${e.message}`);
       return false;
@@ -580,37 +603,39 @@ class IqEditorProvider {
   /** Sends `command` to the run's terminal (a new one if it was closed). With shell integration (VS Code 1.93+ and a shell it
    *  supports) the run knows when its command ends, and a rerun stops the last command if it is still running -- Ctrl+C, and
    *  a new terminal if that does not stop it in 3 s -- instead of queueing behind it (rftoolbench.rerunStopsRunning).
-   *  Off, the rerun waits for the last to end. Without shell integration, the command is typed into the terminal, which runs it
-   *  after the last one ends. */
-  async sendToTerminal(run, command) {
-    const W = vscode.window;
-    if (run.execution && !vscode.workspace.getConfiguration('rftoolbench').get('rerunStopsRunning', true)) {
-      await new Promise((resolve) => { run.onEnded = resolve; }); // queued: saves meanwhile make one more run (SaveBinding)
-    } else if (run.execution) {
-      const ended = new Promise((resolve) => { run.onEnded = resolve; });
+   *  Off, the rerun waits for the last to end (or its terminal to close, the setting to be turned on). A rerun whose binding
+   *  was stopped while it waited does not run. Without shell integration, the command is typed into the terminal, which runs
+   *  it after the last one ends. -> false when it did not run. */
+  async sendToTerminal(run, command, { rerun = false } = {}) {
+    const W = vscode.window, cfg = () => vscode.workspace.getConfiguration('rftoolbench');
+    const stops = () => cfg().get('rerunStopsRunning', true);
+    const stillBound = () => !rerun || (this.rerun && this.rerun.run === run); // a rerun stopped meanwhile does not run
+    // queued (setting off): until the last ends, its terminal closes, the setting is turned on or the binding stopped
+    while (running(run) && !stops()) {
+      await Promise.race([run.executionDone, sleep(500)]);
+      if (!stillBound()) return false;
+    }
+    if (running(run)) {
+      const done = run.executionDone;
       run.terminal.sendText('\x03', false);
-      const stopped = await Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve(false), RERUN_STOP_MS))]);
-      if (stopped === false && run.execution) { // ignores Ctrl+C (a GUI, a trap): its terminal goes, taking it along
+      const ended = await Promise.race([done.then(() => true), sleep(RERUN_STOP_MS).then(() => false)]);
+      if (!ended && running(run)) { // ignores Ctrl+C (a GUI, a trap): its terminal goes, taking it along
         run.terminal.dispose();
         run.terminal = null;
-        run.execution = null;
       }
+    } else if (rerun && stops() && run.untracked && run.terminal && run.terminal.exitStatus === undefined && run.terminal.shellIntegration) {
+      // the last command went in before the shell integration started: it may still be running
+      run.terminal.sendText('\x03', false);
+      await sleep(500);
     }
-    if (!run.terminal || run.terminal.exitStatus !== undefined) {
-      run.terminal = W.createTerminal({ name: `RF Toolbench: ${run.tool.name}`, cwd: run.dir });
-      run.execution = null;
-    }
+    if (!stillBound()) return false;
+    if (!run.terminal || run.terminal.exitStatus !== undefined) run.terminal = W.createTerminal({ name: `RF Toolbench: ${run.tool.name}`, cwd: run.dir });
     run.terminal.show(true);
     const integration = await shellIntegration(run.terminal);
-    if (!integration || !W.onDidEndTerminalShellExecution) { run.terminal.sendText(command); return; }
-    const execution = integration.executeCommand(command);
-    run.execution = execution;
-    const sub = W.onDidEndTerminalShellExecution((e) => {
-      if (e.execution !== execution) return;
-      sub.dispose();
-      if (run.execution === execution) run.execution = null;
-      if (run.onEnded) { const fn = run.onEnded; run.onEnded = null; fn(true); }
-    });
+    if (!integration || !W.onDidEndTerminalShellExecution) { run.terminal.sendText(command); run.untracked = true; return true; }
+    run.untracked = false;
+    track(run, run.terminal, integration.executeCommand(command));
+    return true;
   }
 
   /** Opens the tool's ${output} beside the recording once it is written and reads (a SigMF output once both of its files are
@@ -648,7 +673,7 @@ class IqEditorProvider {
     if (!pick) return;
     this.stopRerun();
     clearTimeout(run.expire);
-    const binding = new runner.SaveBinding({ file: pick.file, ignoreDir: run.dir, rerun: () => this.launchTool(run) });
+    const binding = new runner.SaveBinding({ file: pick.file, ignoreDir: run.dir, rerun: () => this.launchTool(run, { rerun: true }) });
     const sub = vscode.workspace.onDidSaveTextDocument((d) => binding.saved(d.uri.fsPath));
     const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     const name = run.tool.name.replace(/\$\(/g, '$​('); // not an icon

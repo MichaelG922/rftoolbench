@@ -163,8 +163,10 @@ number of samples opens with a note suggesting the datatype may be wrong.
         made again (under a new name, so a run still reading the last is not disturbed) when it changes.
       - **A save while the tool is still running** (a GUI, a long job) stops it with Ctrl+C and starts the new run; a tool
         that ignores Ctrl+C has its terminal closed after 3 s, and the run starts in a new one. This needs VS Code's
-        terminal shell integration (VS Code 1.93+ with bash, zsh, fish or PowerShell). Without it, or with
-        `rftoolbench.rerunStopsRunning` off, the rerun waits for the last run to end (saves meanwhile make one more run).
+        terminal shell integration (VS Code 1.93+ with bash, zsh, fish or PowerShell; a new terminal is given up to 3 s to
+        start it). With `rftoolbench.rerunStopsRunning` off, the rerun waits for the last run to end or its terminal to
+        close (saves meanwhile make one more run; stopping the binding drops it). Without shell integration (cmd.exe, or
+        turned off), each save types its command into the terminal, which runs them one after another.
       - **Stopping:** the status bar shows the binding; click it (or run **RF Toolbench: Stop Rerunning the Tool on Save**) to
         stop.
       - **Edit, save, look:** with `${output}` and auto-reload, the result redraws after every save.

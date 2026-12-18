@@ -256,3 +256,45 @@ for (const mode of ['stops', 'closes', 'waits']) {
     assert.deepStrictEqual(h.stub.log.error, []);
   });
 }
+
+// From review of f957542: closing a terminal announces no end of the command running in it (VS Code), which left a waiting
+// rerun stuck for good (setting off), or cost 3 s (on); a stopped binding still ran its queued rerun; listeners piled up.
+test('rerun on save: the user closing the terminal, the binding stopped while waiting, no listeners left over', async (t) => {
+  const h = harness(t, { tool: { name: 'slow', command: 'sleep 20; cp ${data} ${output}' } });
+  h.stub.shellIntegration = true;
+  h.stub.settings.rerunStopsRunning = false;
+  t.after(() => h.stub.log.terminals.forEach((term) => term.dispose()));
+  const script = path.join(h.dir, 'tool.py');
+  fs.writeFileSync(script, '');
+  h.stub.vscode.workspace.textDocuments = [h.stub.textDocument(script)];
+  h.stub.answers.info.push('Rerun on save');
+  h.stub.answers.quickPick.push((items) => items.find((i) => i.file === path.resolve(script)));
+  await h.provider.runTool(h.document, BOX);
+  h.stub.save(script);
+  await sleep(800);
+  assert.strictEqual(h.stub.log.sent.length, 1, 'queued behind the running tool');
+  h.stub.log.terminals[0].dispose(); // the user closes the terminal
+  await sleep(900);
+  assert.strictEqual(h.stub.log.sent.length, 2, 'the queued rerun runs, in a new terminal');
+  assert.strictEqual(h.stub.log.terminals.length, 2);
+  // setting on, terminal closed by the user: the next save starts at once (no Ctrl+C to a closed terminal, no 3 s wait)
+  delete h.stub.settings.rerunStopsRunning;
+  h.stub.log.terminals[1].dispose();
+  const t0 = Date.now();
+  h.stub.save(script);
+  while (h.stub.log.sent.length < 3 && Date.now() - t0 < 5000) await sleep(50);
+  assert.ok(Date.now() - t0 < 1500, `started after ${Date.now() - t0} ms`);
+  assert.ok(!h.stub.log.interrupts, 'no Ctrl+C sent');
+  // setting off again: a rerun waiting when the binding is stopped does not run
+  h.stub.settings.rerunStopsRunning = false;
+  h.stub.save(script);
+  await sleep(800);
+  h.provider.stopRerun();
+  await sleep(800);
+  const sent = h.stub.log.sent.length;
+  h.stub.log.terminals[2].dispose();
+  await sleep(1000);
+  assert.strictEqual(h.stub.log.sent.length, sent, 'stopped: the queued rerun is dropped');
+  assert.deepStrictEqual(h.stub.listening(), { end: 0, close: 0 }, 'every execution\'s listeners are gone');
+  assert.deepStrictEqual(h.stub.log.error, []);
+});
