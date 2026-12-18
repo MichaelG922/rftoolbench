@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Fixed
+- **The view was never saved per recording:** a name clash in the editor made every *save view* fail (the zoom, playhead
+  and colour range were kept only while the tab stayed open). It is now saved per recording (and per `.npz` array).
 - **Rerun on save behind a running tool:** a save while the tool's last run was still going (a GUI, a long job) queued the
   rerun behind it in the terminal, so nothing happened until the tool was closed. With terminal shell integration
   (VS Code 1.93+) the rerun now stops the last run (Ctrl+C, or its terminal closed if that fails within 3 s) and starts at
@@ -26,7 +28,8 @@
 
 ### Added
 - **Show Another Array of the .npz:** switches the open viewer to another array of the file in place, with that array's
-  metadata, markers and view; it used to take closing the tab and opening the file again.
+  metadata, markers and view; it used to take closing the tab and opening the file again. A Run tool bound to rerun on
+  save keeps working on the array its box was drawn on.
 - **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,
   computed by the worker pool from a temporary SigMF file (the notebook holds only a reference). **Insert Notebook Helper**
   adds the helper as a cell; **Open in viewer** opens the full viewer. (#10)

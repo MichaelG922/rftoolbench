@@ -95,7 +95,7 @@ async function pickNpzArray(file, memory, current = null) {
   if (current) items.sort((a, b) => Number(a.label === current) - Number(b.label === current)); // the others first
   else items.sort((a, b) => Number(b.label === last) - Number(a.label === last));
   const pick = await vscode.window.showQuickPick(items, { title: `${path.basename(file)}: ${current ? 'show which array?' : 'which array?'}`, placeHolder: 'The arrays that hold IQ samples' });
-  if (current && !pick) return undefined;
+  if (current) return pick ? pick.label : undefined; // switching: remembered once the switch is made
   const name = pick ? pick.label : items[0].label;
   await memory.update(key, name);
   return name;
@@ -400,13 +400,20 @@ class IqEditorProvider {
     this.watch(document);
     this.documents.add(document);
     this.watchOthers(); // this recording open: no separate watcher on it; one comparing it may now need one
-    const sub = webview.onDidReceiveMessage((m) => session.handle(m));
+    // a page being replaced (Show Another Array) can still send its last saveMarks / saveView: until this page says it is
+    // ready, those are the old page's and would land under the new array's key
+    let pageReady = false;
+    const sub = webview.onDidReceiveMessage((m) => {
+      if (m && m.type === 'ready') pageReady = true;
+      else if (!pageReady && m && (m.type === 'saveMarks' || m.type === 'saveView')) return;
+      return session.handle(m);
+    });
     const track = () => { if (panel.active) this.active = document; };
     track();
-    const viewState = panel.onDidChangeViewState(track);
+    const viewSub = panel.onDidChangeViewState(track); // (not viewState: that names the saved-view helper saveView uses)
     // the page's session alone, leaving the panel (switchArray shows a new page in it)
     session.panel = panel;
-    session.detach = () => { sub.dispose(); viewState.dispose(); closed.dispose(); document.sessions.delete(session); session.dispose(); };
+    session.detach = () => { sub.dispose(); viewSub.dispose(); closed.dispose(); document.sessions.delete(session); session.dispose(); };
     const closed = panel.onDidDispose(() => {
       session.detach();
       if (!document.sessions.size) { this.documents.delete(document); if (document.watcher) { document.watcher.dispose(); document.watcher = null; } }
@@ -427,7 +434,8 @@ class IqEditorProvider {
     if (!member || member === current) return;
     let desc;
     try { desc = formats.describe(file, { member }); } catch (e) { vscode.window.showErrorMessage(`RF Toolbench: cannot show ${member}: ${e.message}`); return; }
-    if (desc.missing.length) desc = (await promptMetadata(desc)) || desc;
+    if (desc.missing.length) { const entered = await promptMetadata(desc); if (!entered) return; desc = entered; } // cancelled: stay
+    await this.context.workspaceState.update(`rftoolbench.npzArray:${file}`, member);
     document.member = member;
     document.desc = desc;
     document.error = null;
@@ -551,7 +559,7 @@ class IqEditorProvider {
       list.map((t) => ({ label: t.name, detail: t.command, tool: t })), { title: 'Run which tool on the box?' }))?.tool;
     if (!tool) return;
     tools.cleanTemp(os.tmpdir());
-    const run = { document, candidate, tool, dir: fs.mkdtempSync(path.join(os.tmpdir(), tools.TEMP_PREFIX)), desc: null, done: null, stamp: null, terminal: null, extractions: 0 };
+    const run = { document, member: document.desc.member || null, candidate, tool, dir: fs.mkdtempSync(path.join(os.tmpdir(), tools.TEMP_PREFIX)), desc: null, done: null, stamp: null, terminal: null, extractions: 0 };
     try { // a typo in a placeholder, or a path this shell cannot take: say so before spending an extraction on it
       const dummy = Object.fromEntries(Object.keys(tools.PLACEHOLDERS).map((k) => [k, run.dir]));
       tools.expand(tool.command, { ...dummy, output: runner.outputPath(run.dir, tool) }, tools.shellKind(vscode.env.shell));
@@ -581,6 +589,12 @@ class IqEditorProvider {
     const file = run.document.uri.fsPath;
     const document = [...this.documents].find((d) => d.desc && runner.samePath(d.uri.fsPath, file)) || run.document;
     let desc = document.desc;
+    if ((desc.member || null) !== run.member) {
+      // the viewer shows another array of the .npz now (Show Another Array): the box was drawn on the run's own array
+      desc = formats.describe(file, { member: run.member });
+      if (run.desc) desc = carryEntered(run.desc, desc);
+      return { document, desc, stamp: recordingStamp(desc) };
+    }
     const stamp = recordingStamp(desc);
     if (run.stamp && stamp !== run.stamp && desc === run.desc) {
       desc = carryEntered(desc, formats.describe(desc.dataPath, { member: desc.member }));

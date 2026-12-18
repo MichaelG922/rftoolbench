@@ -41,9 +41,17 @@ test('Show Another Array: the viewer switches in place, with that array\'s metad
   const asked = stub.log.quickPick[stub.log.quickPick.length - 1];
   assert.deepStrictEqual(asked.items.map((i) => i.label), ['second', 'first'], 'the others first');
   assert.match(asked.items[1].description, /showing/);
+  // the view is saved per array (a shadowed helper used to make every saveView throw)
+  const before = ws.keys ? ws.keys().length : null;
+  await panel.receive({ type: 'saveView', state: { t0: 0, t1: 0.001, f0: -1e5, f1: 1e5 } });
+  assert.ok(!panel.posted.some((m) => m.type === 'error'), JSON.stringify(panel.posted.filter((m) => m.type === 'error')));
+  void before;
   // the second: the same panel, a new page, that array's own metadata and no marks
   stub.answers.quickPick.push((items) => items.find((i) => i.label === 'second'));
   await provider.switchArray(document);
+  // the old page's last save, arriving before the new page is ready, is not stored under the new array
+  await panel.receive({ type: 'saveMarks', markers: [{ t: 0.002 }, { t: 0.003 }], bands: [] });
+  assert.ok(!ws.get(`rftoolbench.marks:${file}#second`), 'nothing stored for second before its page is ready');
   assert.deepStrictEqual(stub.log.error, []);
   assert.strictEqual(document.desc.member, 'second');
   assert.strictEqual(document.desc.sampleRate, 250e3);

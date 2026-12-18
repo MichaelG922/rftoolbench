@@ -48,7 +48,7 @@ class ViewerSession {
   constructor(pool, getDesc, post, options) {
     this.pool = pool;
     this.getDesc = getDesc;
-    this.post = post;
+    this.post = (m) => { if (!this.disposed) post(m); }; // work finishing after dispose (a switched page) posts nothing
     this.options = options;
     this.channel = pool.allocChannel();
     this.overviewChannel = pool.allocChannel(); // the minimap's whole-recording image
@@ -361,6 +361,7 @@ class ViewerSession {
   }
 
   dispose() {
+    this.disposed = true;
     this.audioId = 0;
     for (const ch of [this.channel, this.overviewChannel, this.scanChannel, this.persistChannel]) this.pool.releaseChannel(ch);
   }

@@ -571,7 +571,7 @@ webview (media/viewer.js)         extension host (src/)                       wo
 No build step and no dependencies: the tests use Node's built-in runner (Node 18 or later; VS Code's own bundled Node works).
 
 ```bash
-node --test test/*.test.js                               # ~120 unit tests, ~3 s (see below)
+node --test test/*.test.js                               # ~280 unit tests, about a minute (see below)
 node tools/devserver.js <recording> [--candidates FILE]  # the viewer in a browser, same host code (UI work / tests)
 python3 tools/package_vsix.py                            # -> dist/rftoolbench-<version>.vsix (no Node tooling needed)
 npx @vscode/vsce package                                 # or the standard packager (honours .vscodeignore)
@@ -595,6 +595,7 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 | `notebook` | the helper run for real (NumPy): the recording written, only a small reference in the output, pairs / real arrays, refusals; the bridge on a real worker pool (the tone in the right column, zoom, newer requests win, only the helper's recordings read); the renderer's round trip against a stand-in DOM; Insert Notebook Helper |
 | `watch` | auto-reload: settled rewrites, atomic replacements, growth, files appearing; workers read the new file after a reload |
 | `numpy` | `.npy` header versions, dtypes and shapes, `.npz` members (zip64, compressed refused), scalar metadata |
+| `npzswitch` | Show Another Array: the viewer switched in place to that array's metadata, marks and view; dismissing, cancelling; the old page's last messages ignored |
 | `tools` | shell quoting (round-tripped through /bin/sh), placeholders, validation of the tools setting |
 | `demod` | FM, AM, USB, LSB demodulation of known tones; sideband rejection; audio made in chunks matching audio made whole |
 | `signal` | symbol rate, timing, eye, line spectra, CCDF, persistence and occupancy on synthetic BPSK / QPSK / FSK / noise |
