@@ -15,8 +15,9 @@
   enough), and not at all with `rftoolbench.autoReload` off.
 ### Changed
 - **Scoring matches optimally:** the most hits, then the most total overlap, per group of overlapping boxes (the Hungarian
-  method). Best overlap first could lose a hit when one detection overlapped two truth boxes. Very large groups fall back
-  to best overlap first, noted in the score's `matching` field.
+  method for crowds, shortest augmenting paths for long chains). Best overlap first could lose a hit when one detection
+  overlapped two truth boxes. Groups too large to solve in a few seconds fall back to best overlap first, noted in the
+  score's `matching` field.
 
 ### Added
 - **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,

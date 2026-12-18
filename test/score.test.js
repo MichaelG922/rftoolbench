@@ -459,7 +459,7 @@ test('matching is optimal: the most hits, then the most overlap (best-overlap-fi
   let seed = 7;
   const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
   const rbox = (id) => { const t0 = rand() * 3, f0 = rand() * 30; return box(id, t0, t0 + 0.5 + rand(), f0, f0 + 5 + rand() * 10); };
-  for (let trial = 0; trial < 300; trial++) {
+  for (let trial = 0; trial < 1000; trial++) {
     const T = Array.from({ length: 1 + Math.floor(rand() * 5) }, (_, i) => rbox(`t${i}`));
     const D = Array.from({ length: 1 + Math.floor(rand() * 5) }, (_, j) => rbox(`d${j}`));
     const th = 0.1 + rand() * 0.4;
@@ -472,9 +472,30 @@ test('matching is optimal: the most hits, then the most overlap (best-overlap-fi
       D.forEach((d, j) => { const v = iouOf(T[i], d); if (!used.has(j) && v > 0 && v >= th * (1 - 1e-9)) { used.add(j); go(i + 1, used, hits + 1, sum + v); used.delete(j); } });
     };
     go(0, new Set(), 0, 0);
-    assert.strictEqual(got.hits, best[0], `trial ${trial}`);
-    assert.ok(Math.abs(got.matches.reduce((a, m) => a + m.iou, 0) - best[1]) < 1e-9, `trial ${trial}: overlap`);
-    assert.strictEqual(new Set(got.matches.map((m) => m.detection_index)).size, got.hits, 'one to one');
+    // both exact methods: the dense one (small groups take it) and augmenting paths (forced)
+    for (const r of [got, score(T, D, { threshold: th, limits: { maxWork: 0 } })]) {
+      assert.strictEqual(r.hits, best[0], `trial ${trial}`);
+      assert.ok(Math.abs(r.matches.reduce((a, m) => a + m.iou, 0) - best[1]) < 1e-9, `trial ${trial}: overlap ${r.matches.reduce((a, m) => a + m.iou, 0)} vs ${best[1]}, ${r.matches.length} of ${T.length}x${D.length}`);
+      assert.strictEqual(new Set(r.matches.map((m) => m.detection_index)).size, r.hits, 'one to one');
+      assert.strictEqual(r.matching, 'optimal');
+    }
+  }
+});
+
+test('the two exact methods agree on medium groups (too large for brute force)', () => {
+  const { score } = require('../src/score');
+  let seed = 11;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const rbox = (id) => { const t0 = rand() * 6, f0 = rand() * 40; return { id, t0, t1: t0 + 0.5 + rand(), f0, f1: f0 + 5 + rand() * 10 }; };
+  for (let trial = 0; trial < 60; trial++) {
+    const T = Array.from({ length: 10 + Math.floor(rand() * 30) }, (_, i) => rbox(`t${i}`));
+    const D = Array.from({ length: 10 + Math.floor(rand() * 30) }, (_, j) => rbox(`d${j}`));
+    const th = 0.05 + rand() * 0.3;
+    const dense = score(T, D, { threshold: th, limits: { maxSteps: 0, maxWork: Infinity } });
+    const paths = score(T, D, { threshold: th, limits: { maxWork: 0 } });
+    const sum = (r) => r.matches.reduce((a, m) => a + m.iou, 0);
+    assert.strictEqual(paths.hits, dense.hits, `trial ${trial}`);
+    assert.ok(Math.abs(sum(paths) - sum(dense)) < 1e-9, `trial ${trial}: ${sum(paths)} vs ${sum(dense)}`);
   }
 });
 
@@ -488,12 +509,24 @@ test('matching stays quick: thousands of boxes, and one large cluster of overlap
   t = Date.now();
   assert.strictEqual(score(cluster, cluster, { threshold: 0.5 }).hits, 1500);
   assert.ok(Date.now() - t < 10000, `${Date.now() - t} ms for a cluster of 1500 x 1500`);
-  // larger still: best overlap first, and said so
+  // larger still: solved exactly by augmenting paths
   const huge = Array.from({ length: 2500 }, (_, k) => ({ id: `${k}`, t0: k * 1e-5, t1: 1 + k * 1e-5, f0: 0, f1: 10 }));
   t = Date.now();
   const r = score(huge, huge, { threshold: 0.5 });
-  assert.ok(Date.now() - t < 15000, `${Date.now() - t} ms for 2500 x 2500 (6 M overlapping pairs: listing them is most of it)`);
-  assert.strictEqual(r.hits, 2500);
-  assert.match(r.matching, /best overlap first in 1 group/);
+  assert.ok(Date.now() - t < 20000, `${Date.now() - t} ms for 2500 x 2500 (6 M overlapping pairs: listing them is much of it)`);
+  assert.deepStrictEqual([r.hits, r.matching], [2500, 'optimal']);
+  // a long chain of neighbours (a long recording, dense detections, a low threshold): exact, and quick
+  let seed = 3;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const chainT = Array.from({ length: 3000 }, (_, k) => { const t0 = k * 0.2 + rand() * 0.15; return { id: `t${k}`, t0, t1: t0 + 1, f0: 0, f1: 10 }; });
+  const chainD = Array.from({ length: 3000 }, (_, k) => { const t0 = k * 0.2 + rand() * 0.15; return { id: `d${k}`, t0, t1: t0 + 1 + rand() * 0.3, f0: 0, f1: 10 }; });
+  t = Date.now();
+  const c = score(chainT, chainD, { threshold: 0.3 });
+  assert.deepStrictEqual([c.hits, c.matching], [3000, 'optimal']);
+  assert.ok(Date.now() - t < 5000, `${Date.now() - t} ms for a chain of 3000`);
+  // past the limits: best overlap first, and said so
+  const g = score(chainT, chainD, { threshold: 0.3, limits: { maxWork: 0, maxSteps: 1000 } });
+  assert.match(g.matching, /best overlap first in 1 group/);
+  assert.ok(g.hits < 3000 && g.hits > 2800, `${g.hits}`);
   assert.strictEqual(score(many.slice(0, 10), many.slice(0, 10)).matching, 'optimal');
 });

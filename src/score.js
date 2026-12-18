@@ -2,7 +2,8 @@
 // Scoring a detector: its candidates (detections) against ground truth, as time-frequency boxes {t0, t1 (s), f0, f1 (absolute
 // Hz)}. A detection matches a truth box when their overlap -- intersection over union of the two rectangles (IoU) -- is at
 // least the threshold. Matching is one to one, so each box counts once, and optimal: the most hits, then the most overlap in
-// all (best overlap first can cost a hit: truth A overlapping detections 1 and 2, B only 2, with A-2 the best pair). Truth comes from the recording's SigMF annotations or a truth file (the candidates format).
+// all (best overlap first can cost a hit: truth A overlapping detections 1 and 2, B only 2, with A-2 the best pair).
+// Truth comes from the recording's SigMF annotations or a truth file (the candidates format).
 
 const fs = require('fs');
 const path = require('path');
@@ -20,7 +21,8 @@ function iou(a, b) {
  *  overlap. Pairs only conflict within a connected group (boxes chained by overlaps), so each group is solved alone: a lone
  *  pair is taken as it is, a larger group by the Hungarian method; a group too large for that (its cost grows with the cube)
  *  best overlap first. -> {chosen pairs, greedy: the number of groups matched greedily}. */
-const MAX_WORK = 3e9; // rows^2 x columns: a group of about 1400 x 1400 boxes, a few seconds
+const MAX_WORK = 3e9; // the dense method's rows^2 x columns for one group: a few seconds
+const MAX_STEPS = 1.2e8; // the augmenting paths' work (edges looked at, nodes reset) for one group: a few seconds
 function greedy(g) {
   const tUsed = new Set(), dUsed = new Set(), out = [];
   for (const p of g.sort((a, b) => b.v - a.v || a.i - b.i || a.j - b.j)) {
@@ -29,7 +31,7 @@ function greedy(g) {
   }
   return out;
 }
-function assign(pairs, nTruth) {
+function assign(pairs, nTruth, { maxWork = MAX_WORK, maxSteps = MAX_STEPS } = {}) {
   // groups: union-find over truth i and detection nTruth + j
   let size = nTruth;
   for (const p of pairs) if (nTruth + p.j + 1 > size) size = nTruth + p.j + 1;
@@ -45,22 +47,149 @@ function assign(pairs, nTruth) {
     if (g.length === 1) { chosen.push(g[0]); continue; }
     const ti = [...new Set(g.map((p) => p.i))], dj = [...new Set(g.map((p) => p.j))];
     const lo = Math.min(ti.length, dj.length), hi = Math.max(ti.length, dj.length);
-    if (lo * lo * hi > MAX_WORK) { chosen.push(...greedy(g)); greedyGroups++; continue; }
+    // the cheaper exact method for the group's shape: the dense Hungarian method (rows^2 x columns) for a crowd of mutually
+    // overlapping boxes, shortest augmenting paths over the pairs (hits x pairs x log) for a long chain of neighbours; best
+    // overlap first only when both are too costly
     // weight (k + 1) + overlap per pair, k the most pairs the group can hold: the overlaps (each at most 1) sum to at most k,
     // so one more pair always outweighs them, and the number of hits comes first
-    const big = Math.min(ti.length, dj.length) + 1;
+    const big = lo + 1;
     const rows = ti.length <= dj.length ? ti : dj, cols = rows === ti ? dj : ti, byRow = rows === ti;
     const r = new Map(rows.map((x, k) => [x, k])), c = new Map(cols.map((x, k) => [x, k]));
-    const w = Array.from({ length: rows.length }, () => new Float64Array(cols.length));
-    const at = new Map();
-    for (const p of g) {
-      const a = r.get(byRow ? p.i : p.j), b = c.get(byRow ? p.j : p.i);
-      w[a][b] = big + p.v;
-      at.set(a * cols.length + b, p);
+    const rowOf = (p) => r.get(byRow ? p.i : p.j), colOf = (p) => c.get(byRow ? p.j : p.i);
+    // a crowd (few rows, many pairs each): the dense method's cost is known in advance; anything else, shortest augmenting
+    // paths, which give up past a budget of steps (their cost depends on the overlaps)
+    const dense = lo * lo * hi;
+    if (dense <= maxWork && (g.length * 4 >= rows.length * cols.length || maxSteps === 0)) {
+      const w = Array.from({ length: rows.length }, () => new Float64Array(cols.length));
+      const at = new Int32Array(rows.length * cols.length); // pair index + 1 (no Map: a large group has more pairs than one holds)
+      g.forEach((p, k) => { const a = rowOf(p), b = colOf(p); w[a][b] = big + p.v; at[a * cols.length + b] = k + 1; });
+      hungarian(w).forEach((b, a) => { const k = at[a * cols.length + b]; if (k) chosen.push(g[k - 1]); });
+      continue;
     }
-    hungarian(w).forEach((b, a) => { const p = at.get(a * cols.length + b); if (p) chosen.push(p); });
+    const edges = g.map((p) => ({ a: rowOf(p), b: colOf(p), w: big + p.v, p }));
+    const found = augmenting(rows.length, cols.length, edges, maxSteps);
+    if (found) { for (const e of found) chosen.push(e.p); continue; }
+    chosen.push(...greedy(g)); greedyGroups++;
   }
   return { chosen, greedy: greedyGroups };
+}
+
+/** Maximum-weight matching of a sparse bipartite graph (nL left, nR right nodes; edges [{a (left), b (right), w > 0}]) whose
+ *  weights put the number of pairs first (see assign): successive shortest augmenting paths on the costs -w, Dijkstra with
+ *  potentials, from every free left node at once. Each path adds a pair, and the cheapest path at each count gives the best
+ *  matching of that count, so augmenting until no path is left gives the most pairs, then the greatest weight. -> the edges,
+ *  or null past `budget` steps of work. */
+function augmenting(nL, nR, edges, budget = Infinity) {
+  let steps = 0;
+  const adj = Array.from({ length: nL }, () => []);
+  for (const e of edges) adj[e.a].push(e);
+  const potL = new Float64Array(nL), potR = new Float64Array(nR);
+  for (const e of edges) if (-e.w < potR[e.b]) potR[e.b] = -e.w; // reduced costs -w + potL - potR >= 0 from the start
+  // a sink behind every free right node (cost 0 to it): paths ending at different right nodes are only comparable through it.
+  // Its potential stays at most every free right node's, so the edges to it keep reduced costs potR - potT >= 0.
+  let potT = Infinity;
+  for (let b = 0; b < nR; b++) if (potR[b] < potT) potT = potR[b];
+  let wMax = 0;
+  for (const e of edges) if (e.w > wMax) wMax = e.w;
+  const eps = 1e-9 * (1 + wMax);
+  const matchL = new Array(nL).fill(null), matchR = new Array(nR).fill(null); // the matched edge
+  const distL = new Float64Array(nL), distR = new Float64Array(nR), doneL = new Uint8Array(nL), doneR = new Uint8Array(nR);
+  // a binary heap of (dist, node) in typed arrays (node < nL: left a; else right nL + b)
+  let hd = new Float64Array(1024), hx = new Int32Array(1024), hn = 0;
+  const push = (d, x) => {
+    if (hn === hd.length) { const d2 = new Float64Array(2 * hn), x2 = new Int32Array(2 * hn); d2.set(hd); x2.set(hx); hd = d2; hx = x2; }
+    let k = hn++;
+    while (k) { const q = (k - 1) >> 1; if (hd[q] <= d) break; hd[k] = hd[q]; hx[k] = hx[q]; k = q; }
+    hd[k] = d; hx[k] = x;
+  };
+  const pop = () => { // -> the node; its distance left in popD
+    const x = hx[0]; popD = hd[0];
+    const d = hd[--hn], y = hx[hn];
+    let k = 0;
+    for (;;) { const l = 2 * k + 1, r = l + 1; let m = -1, md = d; if (l < hn && hd[l] < md) { m = l; md = hd[l]; } if (r < hn && hd[r] < md) m = r; if (m < 0) break; hd[k] = hd[m]; hx[k] = hx[m]; k = m; }
+    if (hn) { hd[k] = d; hx[k] = y; }
+    return x;
+  };
+  let popD = 0;
+  const seenR = new Int32Array(nR), stackA = new Int32Array(nL), stackK = new Int32Array(nL), via = new Array(nL);
+  for (let phase = 1; ; phase++) {
+    // shortest distances from every free left node over alternating paths, up to the nearest free right node
+    distL.fill(Infinity); distR.fill(Infinity); doneL.fill(0); doneR.fill(0);
+    steps += 3 * (nL + nR); // the resets and the potentials, as work
+    hn = 0;
+    for (let a = 0; a < nL; a++) if (!matchL[a]) { distL[a] = 0; push(0, a); }
+    let D = Infinity;
+    while (hn) {
+      const x = pop(), d = popD;
+      if (d > D) break;
+      if (x < nL) {
+        if (doneL[x] || d > distL[x]) continue;
+        doneL[x] = 1;
+        steps += adj[x].length;
+        if (steps > budget) return null; // too costly: the caller matches best overlap first
+        for (const e of adj[x]) {
+          if (matchL[x] === e) continue;
+          const nd = d + (-e.w + potL[x] - potR[e.b]);
+          if (nd < distR[e.b]) { distR[e.b] = nd; push(nd, nL + e.b); }
+        }
+      } else {
+        const b = x - nL;
+        if (doneR[b] || d > distR[b]) continue;
+        doneR[b] = 1;
+        if (!matchR[b]) { D = Math.min(D, d + potR[b] - potT); continue; } // the sink's distance through b
+        const e = matchR[b], a = e.a, nd = d + (e.w + potR[b] - potL[a]);
+        if (nd < distL[a]) { distL[a] = nd; push(nd, a); }
+      }
+    }
+    if (D === Infinity) break; // no augmenting path: done
+    // potentials: every reduced cost stays >= 0, and every shortest augmenting path is now made of zero-cost edges
+    for (let a = 0; a < nL; a++) potL[a] += Math.min(distL[a], D);
+    for (let b = 0; b < nR; b++) potR[b] += Math.min(distR[b], D);
+    potT += D;
+    // every vertex-disjoint augmenting path of zero-cost edges at once (all shortest, so the matching stays optimal for its
+    // size): a depth-first search from each free left node, each right node tried once a phase
+    const tight = (e) => Math.abs(-e.w + potL[e.a] - potR[e.b]) <= eps;
+    let grown = 0;
+    for (let s0 = 0; s0 < nL; s0++) {
+      if (matchL[s0]) continue;
+      let top = 0;
+      stackA[0] = s0; stackK[0] = 0;
+      while (top >= 0) {
+        const a = stackA[top], list = adj[a];
+        let k = stackK[top], next = -1;
+        for (; k < list.length; k++) {
+          const e = list[k];
+          steps++;
+          if (matchL[a] === e || seenR[e.b] === phase || !tight(e)) continue;
+          // a free right node ends a path only if its edge to the sink is tight too
+          if (!matchR[e.b] && Math.abs(potR[e.b] - potT) > eps) continue;
+          seenR[e.b] = phase;
+          if (!matchR[e.b]) { // free: flip the path s0 .. a -> e.b
+            let ee = e;
+            for (let t = top; t >= 0; t--) {
+              const aa = stackA[t], prev = matchL[aa];
+              matchL[aa] = ee; matchR[ee.b] = ee;
+              ee = t ? via[stackA[t - 1]] : null;
+              void prev;
+            }
+            grown++;
+            top = -2; // done with this source
+            break;
+          }
+          via[a] = e; // go on through the left node matched to e.b
+          next = matchR[e.b].a;
+          k++;
+          break;
+        }
+        if (top === -2) break;
+        stackK[top] = k;
+        if (next >= 0) { top++; stackA[top] = next; stackK[top] = 0; } else top--;
+      }
+    }
+    if (!grown) throw new Error('matching: no zero-cost augmenting path (internal error)');
+    if (steps > budget) return null;
+  }
+  return matchL.filter(Boolean);
 }
 
 /** Maximum-weight assignment of rows to columns (rows <= columns; weight 0: no pair) by the Hungarian method on the costs
@@ -104,7 +233,7 @@ const stats = (xs) => {
  *  f1, matches: [{truth, detection (ids), truth_index, detection_index, iou, start_error_s, end_error_s, centre_error_hz,
  *  bandwidth_error_hz}] (detection minus truth), missed / false: [ids], missed_index / false_index: [indices] (ids need not be
  *  unique: a detector may repeat them), matching ('optimal' or a note), errors: {start_s, end_s, centre_hz, bandwidth_hz: {mean, rms, max_abs}}}. */
-function score(truth, detections, { threshold = 0.5 } = {}) {
+function score(truth, detections, { threshold = 0.5, limits } = {}) {
   if (!(threshold > 0 && threshold <= 1)) throw new Error(`threshold: an overlap (IoU) above 0 and at most 1, got ${threshold}`);
   const pairs = [];
   // only pairs that overlap in time can match. Detections sorted by start: those that can overlap truth box t start after
@@ -123,7 +252,7 @@ function score(truth, detections, { threshold = 0.5 } = {}) {
     }
   });
   const tUsed = new Array(truth.length).fill(false), dUsed = new Array(detections.length).fill(false), matches = [];
-  const assigned = assign(pairs, truth.length);
+  const assigned = assign(pairs, truth.length, limits);
   for (const p of assigned.chosen) {
     tUsed[p.i] = dUsed[p.j] = true;
     const t = truth[p.i], d = detections[p.j];
@@ -142,7 +271,7 @@ function score(truth, detections, { threshold = 0.5 } = {}) {
     precision, recall, f1: precision && recall ? (2 * precision * recall) / (precision + recall) : precision === null || recall === null ? null : 0,
     matches, missed, false: falses, missed_index: missedAt, false_index: falseAt,
     // 'optimal', or how many groups of overlapping boxes were too large to solve and were matched best overlap first
-    matching: assigned.greedy ? `best overlap first in ${assigned.greedy} group${assigned.greedy > 1 ? 's' : ''} of over ~1400 overlapping boxes; optimal elsewhere` : 'optimal',
+    matching: assigned.greedy ? `best overlap first in ${assigned.greedy} group${assigned.greedy > 1 ? 's' : ''} of overlapping boxes too large to solve exactly; optimal elsewhere` : 'optimal',
     errors: {
       start_s: stats(matches.map((m) => m.start_error_s)), end_s: stats(matches.map((m) => m.end_error_s)),
       centre_hz: stats(matches.map((m) => m.centre_error_hz)), bandwidth_hz: stats(matches.map((m) => m.bandwidth_error_hz)),
