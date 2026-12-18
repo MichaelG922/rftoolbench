@@ -469,6 +469,9 @@ and score it.
 - **Score** (in the candidates panel) matches the candidates to the truth.
   - **Matching:** a candidate matches a truth box when they overlap by at least **IoU ≥** the threshold (default 0.5). IoU
     is the intersection over union of the two time-frequency boxes, and an overlap equal to the threshold matches.
+    Matching is one to one and optimal: the most hits possible, then the most overlap in all. (Taking the best overlap
+    first can cost a hit when boxes overlap several others.) A group of over about 1400 boxes all overlapping each
+    other is matched best overlap first instead, and the score's `matching` field says so.
   - **One to one:** the best overlap is taken first, so each box counts once. Boxes are told apart by position, so a
     detector may repeat ids.
   - **What is scored:** the candidates file as it is when you click Score (reloaded, in case the detector has rerun), and

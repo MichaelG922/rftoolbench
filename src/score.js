@@ -1,8 +1,8 @@
 'use strict';
 // Scoring a detector: its candidates (detections) against ground truth, as time-frequency boxes {t0, t1 (s), f0, f1 (absolute
 // Hz)}. A detection matches a truth box when their overlap -- intersection over union of the two rectangles (IoU) -- is at
-// least the threshold. Matching is one to one, best overlap first (ties: earlier truth, then earlier detection), so each box
-// counts once. Truth comes from the recording's SigMF annotations or a truth file (the candidates format).
+// least the threshold. Matching is one to one, so each box counts once, and optimal: the most hits, then the most overlap in
+// all (best overlap first can cost a hit: truth A overlapping detections 1 and 2, B only 2, with A-2 the best pair). Truth comes from the recording's SigMF annotations or a truth file (the candidates format).
 
 const fs = require('fs');
 const path = require('path');
@@ -16,6 +16,84 @@ function iou(a, b) {
   return inter / (area(a) + area(b) - inter);
 }
 
+/** The one-to-one choice of `pairs` [{i (truth), j (detection), v (overlap)}] with the most pairs, then the greatest total
+ *  overlap. Pairs only conflict within a connected group (boxes chained by overlaps), so each group is solved alone: a lone
+ *  pair is taken as it is, a larger group by the Hungarian method; a group too large for that (its cost grows with the cube)
+ *  best overlap first. -> {chosen pairs, greedy: the number of groups matched greedily}. */
+const MAX_WORK = 3e9; // rows^2 x columns: a group of about 1400 x 1400 boxes, a few seconds
+function greedy(g) {
+  const tUsed = new Set(), dUsed = new Set(), out = [];
+  for (const p of g.sort((a, b) => b.v - a.v || a.i - b.i || a.j - b.j)) {
+    if (tUsed.has(p.i) || dUsed.has(p.j)) continue;
+    tUsed.add(p.i); dUsed.add(p.j); out.push(p);
+  }
+  return out;
+}
+function assign(pairs, nTruth) {
+  // groups: union-find over truth i and detection nTruth + j
+  let size = nTruth;
+  for (const p of pairs) if (nTruth + p.j + 1 > size) size = nTruth + p.j + 1;
+  const parent = new Int32Array(size);
+  for (let x = 0; x < size; x++) parent[x] = x;
+  const find = (x) => { let r = x; while (parent[r] !== r) r = parent[r]; while (parent[x] !== r) { const n = parent[x]; parent[x] = r; x = n; } return r; };
+  for (const p of pairs) { const a = find(p.i), b = find(nTruth + p.j); if (a !== b) parent[a] = b; }
+  const groups = new Map();
+  for (const p of pairs) { const g = find(p.i); const list = groups.get(g); if (list) list.push(p); else groups.set(g, [p]); }
+  const chosen = [];
+  let greedyGroups = 0;
+  for (const g of groups.values()) {
+    if (g.length === 1) { chosen.push(g[0]); continue; }
+    const ti = [...new Set(g.map((p) => p.i))], dj = [...new Set(g.map((p) => p.j))];
+    const lo = Math.min(ti.length, dj.length), hi = Math.max(ti.length, dj.length);
+    if (lo * lo * hi > MAX_WORK) { chosen.push(...greedy(g)); greedyGroups++; continue; }
+    // weight (k + 1) + overlap per pair, k the most pairs the group can hold: the overlaps (each at most 1) sum to at most k,
+    // so one more pair always outweighs them, and the number of hits comes first
+    const big = Math.min(ti.length, dj.length) + 1;
+    const rows = ti.length <= dj.length ? ti : dj, cols = rows === ti ? dj : ti, byRow = rows === ti;
+    const r = new Map(rows.map((x, k) => [x, k])), c = new Map(cols.map((x, k) => [x, k]));
+    const w = Array.from({ length: rows.length }, () => new Float64Array(cols.length));
+    const at = new Map();
+    for (const p of g) {
+      const a = r.get(byRow ? p.i : p.j), b = c.get(byRow ? p.j : p.i);
+      w[a][b] = big + p.v;
+      at.set(a * cols.length + b, p);
+    }
+    hungarian(w).forEach((b, a) => { const p = at.get(a * cols.length + b); if (p) chosen.push(p); });
+  }
+  return { chosen, greedy: greedyGroups };
+}
+
+/** Maximum-weight assignment of rows to columns (rows <= columns; weight 0: no pair) by the Hungarian method on the costs
+ *  -weight. -> for each row, its column. O(rows^2 x columns). */
+function hungarian(w) {
+  const n = w.length, m = w[0].length, INF = Infinity;
+  const u = new Float64Array(n + 1), v = new Float64Array(m + 1), p = new Int32Array(m + 1), way = new Int32Array(m + 1);
+  for (let i = 1; i <= n; i++) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = new Float64Array(m + 1).fill(INF), used = new Uint8Array(m + 1);
+    do {
+      used[j0] = 1;
+      const i0 = p[j0];
+      let delta = INF, j1 = 0;
+      for (let j = 1; j <= m; j++) {
+        if (used[j]) continue;
+        const cur = -w[i0 - 1][j - 1] - u[i0] - v[j];
+        if (cur < minv[j]) { minv[j] = cur; way[j] = j0; }
+        if (minv[j] < delta) { delta = minv[j]; j1 = j; }
+      }
+      for (let j = 0; j <= m; j++) {
+        if (used[j]) { u[p[j]] += delta; v[j] -= delta; } else minv[j] -= delta;
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+    do { const j1 = way[j0]; p[j0] = p[j1]; j0 = j1; } while (j0);
+  }
+  const out = new Array(n);
+  for (let j = 1; j <= m; j++) if (p[j]) out[p[j] - 1] = j - 1;
+  return out;
+}
+
 const stats = (xs) => {
   if (!xs.length) return null;
   const mean = xs.reduce((s, x) => s + x, 0) / xs.length;
@@ -25,7 +103,7 @@ const stats = (xs) => {
 /** truth, detections: [{id, t0, t1, f0, f1}]. -> {threshold, truth, detections, hits, misses, false_alarms, precision, recall,
  *  f1, matches: [{truth, detection (ids), truth_index, detection_index, iou, start_error_s, end_error_s, centre_error_hz,
  *  bandwidth_error_hz}] (detection minus truth), missed / false: [ids], missed_index / false_index: [indices] (ids need not be
- *  unique: a detector may repeat them), errors: {start_s, end_s, centre_hz, bandwidth_hz: {mean, rms, max_abs}}}. */
+ *  unique: a detector may repeat them), matching ('optimal' or a note), errors: {start_s, end_s, centre_hz, bandwidth_hz: {mean, rms, max_abs}}}. */
 function score(truth, detections, { threshold = 0.5 } = {}) {
   if (!(threshold > 0 && threshold <= 1)) throw new Error(`threshold: an overlap (IoU) above 0 and at most 1, got ${threshold}`);
   const pairs = [];
@@ -44,10 +122,9 @@ function score(truth, detections, { threshold = 0.5 } = {}) {
       if (v > 0 && v >= threshold * (1 - 1e-9)) pairs.push({ i, j, v });
     }
   });
-  pairs.sort((a, b) => b.v - a.v || a.i - b.i || a.j - b.j);
   const tUsed = new Array(truth.length).fill(false), dUsed = new Array(detections.length).fill(false), matches = [];
-  for (const p of pairs) {
-    if (tUsed[p.i] || dUsed[p.j]) continue;
+  const assigned = assign(pairs, truth.length);
+  for (const p of assigned.chosen) {
     tUsed[p.i] = dUsed[p.j] = true;
     const t = truth[p.i], d = detections[p.j];
     matches.push({
@@ -55,6 +132,7 @@ function score(truth, detections, { threshold = 0.5 } = {}) {
       centre_error_hz: (d.f0 + d.f1) / 2 - (t.f0 + t.f1) / 2, bandwidth_error_hz: (d.f1 - d.f0) - (t.f1 - t.f0),
     });
   }
+  matches.sort((a, b) => a.truth_index - b.truth_index);
   const hits = matches.length;
   const missedAt = truth.map((_, i) => i).filter((i) => !tUsed[i]), falseAt = detections.map((_, j) => j).filter((j) => !dUsed[j]);
   const missed = missedAt.map((i) => truth[i].id), falses = falseAt.map((j) => detections[j].id);
@@ -63,6 +141,8 @@ function score(truth, detections, { threshold = 0.5 } = {}) {
     threshold, truth: truth.length, detections: detections.length, hits, misses: missed.length, false_alarms: falses.length,
     precision, recall, f1: precision && recall ? (2 * precision * recall) / (precision + recall) : precision === null || recall === null ? null : 0,
     matches, missed, false: falses, missed_index: missedAt, false_index: falseAt,
+    // 'optimal', or how many groups of overlapping boxes were too large to solve and were matched best overlap first
+    matching: assigned.greedy ? `best overlap first in ${assigned.greedy} group${assigned.greedy > 1 ? 's' : ''} of over ~1400 overlapping boxes; optimal elsewhere` : 'optimal',
     errors: {
       start_s: stats(matches.map((m) => m.start_error_s)), end_s: stats(matches.map((m) => m.end_error_s)),
       centre_hz: stats(matches.map((m) => m.centre_error_hz)), bandwidth_hz: stats(matches.map((m) => m.bandwidth_error_hz)),

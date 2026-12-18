@@ -444,3 +444,56 @@ test('second review: disjoint boxes never match; large inputs stay quick; tab-in
   score.appendAnnotations(f, [box('', 0, 1, 10, 20)], { sampleRate: 100 });
   assert.strictEqual((fs.readFileSync(f, 'utf8').match(/\r\n/g) || []).length, 1, 'only the line that had it');
 });
+
+test('matching is optimal: the most hits, then the most overlap (best-overlap-first would lose a hit)', () => {
+  const { score } = require('../src/score');
+  const box = (id, t0, t1, f0, f1) => ({ id, t0, t1, f0, f1 });
+  // truth A overlaps detections 1 and 2, B only 2; A-2 is the best pair: greedy takes it and leaves B unmatched
+  // (IoU A-1 0.54, A-2 0.90, B-2 0.60, B-1 0.25: below the threshold)
+  const truth = [box('A', 0, 1, 0, 10), box('B', 0.3, 1.3, 0, 10)];
+  const dets = [box('1', -0.3, 0.7, 0, 10), box('2', 0.05, 1.05, 0, 10)];
+  const r = score(truth, dets, { threshold: 0.5 });
+  assert.strictEqual(r.hits, 2, JSON.stringify(r.matches));
+  assert.deepStrictEqual(r.matches.map((m) => [m.truth, m.detection]), [['A', '1'], ['B', '2']]);
+  // brute force over small random sets: the same number of hits and total overlap
+  let seed = 7;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const rbox = (id) => { const t0 = rand() * 3, f0 = rand() * 30; return box(id, t0, t0 + 0.5 + rand(), f0, f0 + 5 + rand() * 10); };
+  for (let trial = 0; trial < 300; trial++) {
+    const T = Array.from({ length: 1 + Math.floor(rand() * 5) }, (_, i) => rbox(`t${i}`));
+    const D = Array.from({ length: 1 + Math.floor(rand() * 5) }, (_, j) => rbox(`d${j}`));
+    const th = 0.1 + rand() * 0.4;
+    const got = score(T, D, { threshold: th });
+    const iouOf = (a, b) => { const dt = Math.min(a.t1, b.t1) - Math.max(a.t0, b.t0), df = Math.min(a.f1, b.f1) - Math.max(a.f0, b.f0); if (!(dt > 0 && df > 0)) return 0; const x = dt * df; return x / ((a.t1 - a.t0) * (a.f1 - a.f0) + (b.t1 - b.t0) * (b.f1 - b.f0) - x); };
+    let best = [0, 0];
+    const go = (i, used, hits, sum) => {
+      if (i === T.length) { if (hits > best[0] || (hits === best[0] && sum > best[1] + 1e-12)) best = [hits, sum]; return; }
+      go(i + 1, used, hits, sum);
+      D.forEach((d, j) => { const v = iouOf(T[i], d); if (!used.has(j) && v > 0 && v >= th * (1 - 1e-9)) { used.add(j); go(i + 1, used, hits + 1, sum + v); used.delete(j); } });
+    };
+    go(0, new Set(), 0, 0);
+    assert.strictEqual(got.hits, best[0], `trial ${trial}`);
+    assert.ok(Math.abs(got.matches.reduce((a, m) => a + m.iou, 0) - best[1]) < 1e-9, `trial ${trial}: overlap`);
+    assert.strictEqual(new Set(got.matches.map((m) => m.detection_index)).size, got.hits, 'one to one');
+  }
+});
+
+test('matching stays quick: thousands of boxes, and one large cluster of overlapping ones', () => {
+  const { score } = require('../src/score');
+  const many = Array.from({ length: 20000 }, (_, k) => ({ id: `${k}`, t0: k * 0.01, t1: k * 0.01 + 0.012, f0: 0, f1: 10 }));
+  let t = Date.now();
+  assert.strictEqual(score(many, many.map((b) => ({ ...b, t0: b.t0 + 0.001, t1: b.t1 + 0.001 })), { threshold: 0.3 }).hits, 20000);
+  assert.ok(Date.now() - t < 5000, `${Date.now() - t} ms for 20000 chained boxes`);
+  const cluster = Array.from({ length: 1500 }, (_, k) => ({ id: `${k}`, t0: k * 1e-4, t1: 1 + k * 1e-4, f0: 0, f1: 10 }));
+  t = Date.now();
+  assert.strictEqual(score(cluster, cluster, { threshold: 0.5 }).hits, 1500);
+  assert.ok(Date.now() - t < 10000, `${Date.now() - t} ms for a cluster of 1500 x 1500`);
+  // larger still: best overlap first, and said so
+  const huge = Array.from({ length: 2500 }, (_, k) => ({ id: `${k}`, t0: k * 1e-5, t1: 1 + k * 1e-5, f0: 0, f1: 10 }));
+  t = Date.now();
+  const r = score(huge, huge, { threshold: 0.5 });
+  assert.ok(Date.now() - t < 15000, `${Date.now() - t} ms for 2500 x 2500 (6 M overlapping pairs: listing them is most of it)`);
+  assert.strictEqual(r.hits, 2500);
+  assert.match(r.matching, /best overlap first in 1 group/);
+  assert.strictEqual(score(many.slice(0, 10), many.slice(0, 10)).matching, 'optimal');
+});
