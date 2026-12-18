@@ -574,7 +574,7 @@ webview (media/viewer.js)         extension host (src/)                       wo
 No build step and no dependencies: the tests use Node's built-in runner (Node 18 or later; VS Code's own bundled Node works).
 
 ```bash
-node --test test/*.test.js                               # ~280 unit tests, about a minute (see below)
+node --test test/*.test.js                               # ~290 unit tests, about a minute (see below)
 node tools/devserver.js <recording> [--candidates FILE]  # the viewer in a browser, same host code (UI work / tests)
 node tools/symrate-sweep.js [--seed 1] [--count 40]      # symbol-rate estimator accuracy and false alarms (before / after a change)
 python3 tools/package_vsix.py                            # -> dist/rftoolbench-<version>.vsix (no Node tooling needed)
