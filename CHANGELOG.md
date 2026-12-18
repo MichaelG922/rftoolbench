@@ -13,10 +13,11 @@
   reopened. Linked zoom sends at most 20 updates a second while dragging, like the linked playhead. A compared recording is
   watched only while a viewer comparing with it is open and it is not open itself (then its own viewer's watcher is
   enough), and not at all with `rftoolbench.autoReload` off.
+
 ### Changed
 - **Scoring matches optimally:** the most hits, then the most total overlap, per group of overlapping boxes (the Hungarian
   method for crowds, shortest augmenting paths for long chains). Best overlap first could lose a hit when one detection
-  overlapped two truth boxes. Groups too large to solve in a few seconds fall back to best overlap first, noted in the
+  overlapped two truth boxes. Groups too large to solve within their budget fall back to best overlap first, noted in the
   score's `matching` field.
 
 ### Added
