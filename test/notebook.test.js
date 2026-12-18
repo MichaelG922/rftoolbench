@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { pathToFileURL } = require('url');
 const { spawnSync } = require('child_process');
 const nb = require('../src/notebook');
@@ -42,6 +43,7 @@ test('the helper: writes the recording, outputs only a small reference; pairs an
   assert.ok(out.size < 1000, `the output is ${out.size} bytes`);
   assert.ok(out.ref.file.startsWith(tmp) && out.ref.file.endsWith('.sigmf-meta'));
   assert.deepStrictEqual([out.ref.samples, out.ref.sample_rate, out.ref.center_frequency], [100000, 2.4e6, 433.92e6]);
+  assert.strictEqual(out.ref.host, os.hostname(), 'the kernel\'s machine, for the not-found message');
   assert.match(out.text, /100000 samples at 2\.4e\+06 sps, centre 4\.3392e\+08 Hz/);
   const meta = JSON.parse(fs.readFileSync(out.ref.file, 'utf8'));
   assert.strictEqual(meta.global['core:recorder'], nb.RECORDER);
@@ -107,6 +109,21 @@ test('the bridge: rows for a view through the worker pool; zoom; only the helper
     assert.match(r.error, re, file);
     assert.strictEqual(r.output, 'o2');
     assert.ok(!r.error.includes('hunter2') && !r.error.includes('API_KEY'), r.error);
+  }
+  // a missing file: written by a kernel elsewhere (the host the output recorded), or gone from here (a rerun will help)
+  const gone = path.join(tmp, 'gone.sigmf-meta');
+  for (const [host, re, not] of [
+    ['kernel-box', /^gone\.sigmf-meta is on the kernel's machine \(kernel-box\), not this one .*will not help/, /run the cell again/],
+    [os.hostname().toUpperCase(), /^gone\.sigmf-meta is gone: run the cell again \(temporary files do not outlive a restart\)$/, /another machine/],
+    ['', /is gone: run the cell again .*another machine/, /kernel's machine/],
+    [42, /is gone: run the cell again .*another machine/, /kernel's machine/],
+  ]) {
+    for (const type of ['view', 'open']) {
+      r = await bridge.handle({ type, file: gone, output: 'o3', reqId: 10, host });
+      assert.strictEqual(r.type, 'error');
+      assert.match(r.error, re, `${type} ${host}`);
+      assert.doesNotMatch(r.error, not, `${type} ${host}`);
+    }
   }
   // views outside the recording or inside out: refused; partly outside: clamped, and the reply says what it shows
   for (const v of [{ f0: 5e6, f1: 6e6 }, { f0: 1e5, f1: -1e5 }, { t0: 0.03, t1: 0.01 }, { t0: 5, t1: 6 }]) {
@@ -226,10 +243,10 @@ test('the renderer: asks for the view, draws the reply, shows errors, ignores st
   let deliver;
   const r = await R.activate({ postMessage: (m) => posted.push(m), onDidReceiveMessage: (fn) => { deliver = fn; } });
   const element = document.createElement('div');
-  r.renderOutputItem({ id: 'cell1', json: () => ({ file: '/tmp/x.sigmf-meta', name: 'x', samples: 100 }) }, element);
+  r.renderOutputItem({ id: 'cell1', json: () => ({ file: '/tmp/x.sigmf-meta', name: 'x', samples: 100, host: 'kernel-box' }) }, element);
   assert.strictEqual(posted.length, 1);
   const req = posted[0];
-  assert.deepStrictEqual([req.type, req.file, req.output, req.cols, req.rows], ['view', '/tmp/x.sigmf-meta', 'cell1', 400, 280]);
+  assert.deepStrictEqual([req.type, req.file, req.output, req.cols, req.rows, req.host], ['view', '/tmp/x.sigmf-meta', 'cell1', 400, 280, 'kernel-box']);
   const info = element.children[0].children[0].children[0];
   assert.match(info.textContent, /computing/);
   const reply = { type: 'view', reqId: req.reqId, output: 'cell1', info: { sampleRate: 1e6, centerFreq: 1e8, duration: 1e-4, samples: 100 }, plan: { t0: 0, t1: 1e-4, rows: 2, outCols: 2, freqLo: -5e5, colHz: 5e5, fftSize: 64, f0: -5e5, f1: 5e5 }, mean: nb.encodeDb(new Float32Array([-50, -10, -50, -10])) };
@@ -244,7 +261,7 @@ test('the renderer: asks for the view, draws the reply, shows errors, ignores st
   const [reset, open] = element.children[0].children[0].children.slice(1);
   reset.onclick();
   open.onclick();
-  assert.deepStrictEqual(posted.slice(1).map((m) => m.type), ['view', 'open']);
+  assert.deepStrictEqual(posted.slice(1).map((m) => [m.type, m.host]), [['view', 'kernel-box'], ['open', 'kernel-box']]);
   // a drag let go outside the canvas does not zoom at the next mouseup on it
   const wf = element.children[0].children[1];
   wf.clientWidth = 400;

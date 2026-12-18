@@ -95,10 +95,10 @@ export async function activate(ctx) {
         const w = wf.clientWidth || 800;
         state.reqId = `${id}:${++seq}`;
         info.textContent = `${ref.name}: computing…`;
-        ctx.postMessage(viewRequest(ref.file, id, view, w, WATERFALL_H, state.reqId));
+        ctx.postMessage({ ...viewRequest(ref.file, id, view, w, WATERFALL_H, state.reqId), host: ref.host });
       };
       button('Reset zoom', () => { view = null; request(); });
-      button('Open in viewer', () => ctx.postMessage({ type: 'open', file: ref.file, output: id }));
+      button('Open in viewer', () => ctx.postMessage({ type: 'open', file: ref.file, output: id, host: ref.host }));
       const draw = (m) => {
         if (typeof m.mean === 'string') m = { ...m, mean: decodeDb(m.mean) };
         last = m;

@@ -10,6 +10,7 @@ pool; "Open in viewer" opens it in the full IQ viewer.
 """
 import hashlib
 import json
+import socket
 import math
 import os
 import tempfile
@@ -58,6 +59,14 @@ def _put(final, data, shared=False):
         except OSError:
             pass
         raise
+
+
+def _host():
+    """The kernel's machine, so the extension can tell a missing file from one written elsewhere (a remote kernel)."""
+    try:
+        return socket.gethostname()
+    except OSError:
+        return None
 
 
 class Shown:
@@ -129,4 +138,4 @@ def show(x, fs, fc=None, name=None, path=None):
     _put(base + '.sigmf-data', data, shared=path is not None)
     _put(base + '.sigmf-meta', json.dumps(meta, indent=2, allow_nan=False).encode(), shared=path is not None)
     return Shown({'file': base + '.sigmf-meta', 'name': name or os.path.basename(base), 'samples': int(z.size),
-                  'sample_rate': fs, 'center_frequency': fc, 'version': 1})
+                  'sample_rate': fs, 'center_frequency': fc, 'version': 1, 'host': _host()})

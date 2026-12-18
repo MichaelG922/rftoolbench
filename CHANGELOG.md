@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Fixed
+- **Notebook outputs from a remote kernel:** the waterfall said its file was gone and to run the cell again, which
+  cannot help when the kernel runs on another machine. `show()` now records the kernel's hostname, and the output says
+  the file is on the kernel's machine and that the kernel must run where VS Code's extensions do. (Insert the helper
+  again to get this.)
 - **The view was never saved per recording:** a name clash in the editor made every *save view* fail (the zoom, playhead
   and colour range were kept only while the tab stayed open). It is now saved per recording (and per `.npz` array).
 - **Rerun on save behind a running tool:** a save while the tool's last run was still going (a GUI, a long job) queued the

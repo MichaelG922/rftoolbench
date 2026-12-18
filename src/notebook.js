@@ -6,6 +6,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const formats = require('./iq/formats');
 const { planView } = require('./dsp/spectrogram');
 
@@ -18,14 +19,24 @@ const MAX_META = 1 << 20; // show() writes a few hundred bytes
 
 const notOurs = (file) => new Error(`${path.basename(file)} was not written by rftoolbench show()`);
 
+/** Why the file an output names is not here: written by a kernel on another machine (host: the hostname show() recorded,
+ *  absent in outputs from older helpers), or gone (temporary files do not outlive a restart). */
+function missing(file, host) {
+  const here = os.hostname();
+  if (typeof host === 'string' && host && host.toLowerCase() !== here.toLowerCase()) {
+    return new Error(`${path.basename(file)} is on the kernel's machine (${host.slice(0, 64)}), not this one (${here}): the waterfall is computed where VS Code's extensions run, so it needs a kernel there. Running the cell again will not help; with VS Code Remote, open the notebook on the kernel's machine`);
+  }
+  return new Error(`${path.basename(file)} is gone: run the cell again (temporary files do not outlive a restart${typeof host === 'string' && host ? '' : '; a kernel on another machine writes where VS Code cannot read'})`);
+}
+
 /** The output's file and its data file are plain files (not links, pipes or devices), the metadata small. Throws otherwise.
  *  Errors never echo file contents. Run on every request: the files may be swapped after a view was drawn. */
-function checkFiles(file) {
+function checkFiles(file, host) {
   if (typeof file !== 'string' || !path.isAbsolute(file) || !/\.sigmf-meta$/i.test(file)) throw new Error('not a recording from rftoolbench show()');
   const plain = (f) => {
     let st;
     try { st = fs.lstatSync(f); } catch (e) {
-      if (e.code === 'ENOENT') throw new Error(`${path.basename(file)} is gone: run the cell again (temporary files do not outlive a restart; a kernel on another machine writes where VS Code cannot read)`);
+      if (e.code === 'ENOENT') throw missing(file, host);
       throw notOurs(file);
     }
     if (!st.isFile()) throw notOurs(file);
@@ -37,8 +48,8 @@ function checkFiles(file) {
 
 /** The recording an output names, if it looks like one the helper wrote: -> desc. Throws a message for the renderer otherwise.
  *  The recorder tag is a sanity check, not a proof: anyone can write it (see the README). */
-function openShown(file) {
-  checkFiles(file);
+function openShown(file, host) {
+  checkFiles(file, host);
   let meta;
   try { meta = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw notOurs(file); }
   if (!meta || !meta.global || meta.global['core:recorder'] !== RECORDER) throw notOurs(file);
@@ -92,12 +103,12 @@ class NotebookBridge {
     this.pool.releaseChannel(c.ch);
   }
 
-  desc(file) {
-    checkFiles(file);
+  desc(file, host) {
+    checkFiles(file, host);
     const st = (() => { try { return fs.statSync(file).mtimeMs; } catch { return null; } })();
     const hit = this.descs.get(file);
     if (hit && hit.mtime === st) return hit.desc;
-    const desc = openShown(file);
+    const desc = openShown(file, host);
     if (hit) this.pool.closeFiles(desc.dataPath); // rewritten by a rerun of the cell
     this.descs.set(file, { desc, mtime: st });
     return desc;
@@ -107,12 +118,12 @@ class NotebookBridge {
   async handle(m) {
     if (!m || typeof m !== 'object') return null;
     if (m.type === 'open') {
-      try { this.desc(m.file); await this.options.open(m.file); return null; } catch (e) { return { type: 'error', reqId: m.reqId, output: m.output, error: e.message }; }
+      try { this.desc(m.file, m.host); await this.options.open(m.file); return null; } catch (e) { return { type: 'error', reqId: m.reqId, output: m.output, error: e.message }; }
     }
     if (m.type === 'dispose') { this.release(String(m.output || '')); return null; }
     if (m.type !== 'view') return null;
     try {
-      const desc = this.desc(m.file), fsr = desc.sampleRate, dur = desc.sampleCount / fsr;
+      const desc = this.desc(m.file, m.host), fsr = desc.sampleRate, dur = desc.sampleCount / fsr;
       const num = (v, d) => (Number.isFinite(v) ? v : d);
       const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
       const t0 = clamp(num(m.t0, 0), 0, dur), t1 = clamp(num(m.t1, dur), 0, dur), f0 = clamp(num(m.f0, -fsr / 2), -fsr / 2, fsr / 2), f1 = clamp(num(m.f1, fsr / 2), -fsr / 2, fsr / 2);
