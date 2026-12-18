@@ -5,8 +5,8 @@
 ### Fixed
 - **Command line: large renders were slow:** a 4096 × 2048 spectrogram of a 5 s, 2 Msps capture took 11 s; now 3 s. The
   rows of a large box are computed on worker threads (as in the viewer), the level range found without sorting every
-  value, and spectrograms written as palette PNGs (the colormap's 256 colours: about 30 % smaller files). Pixels are
-  unchanged.
+  value, and spectrograms written as palette PNGs (about 30 % smaller files). Pixels are unchanged. In-process callers:
+  `cli.render()`, and `cli.main()` for `render`, now return a promise.
 - **The view was never saved per recording:** a name clash in the editor made every *save view* fail (the zoom, playhead
   and colour range were kept only while the tab stayed open). It is now saved per recording (and per `.npz` array).
 - **Rerun on save behind a running tool:** a save while the tool's last run was still going (a GUI, a long job) queued the

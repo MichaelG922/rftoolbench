@@ -304,7 +304,16 @@ async function render(d, box, { kind = 'spectrogram', width = 1024, height = 512
         prev = y;
       }
     }
-    const palette = kind === 'spectrogram' ? Array.from({ length: 256 }, (_, i) => Colormaps.lut(colormap)[i]) : null;
+    // only the colormap's colours in use, renumbered in order (a small image need not carry all 256; lut() builds its table
+    // on each call, so once)
+    let palette = null;
+    if (kind === 'spectrogram') {
+      const lut = Colormaps.lut(colormap), seen = new Uint8Array(256), index = new Uint8Array(256);
+      for (let k = 0; k < img.length; k++) seen[img[k]] = 1;
+      palette = [];
+      for (let i = 0; i < 256; i++) if (seen[i]) { index[i] = palette.length; palette.push(lut[i]); }
+      for (let k = 0; k < img.length; k++) img[k] = index[img[k]];
+    }
     return { png: png(width, height, img, { palette }), width, height, range: [lo, hi], plan: p };
   } finally { reader.close(); }
 }

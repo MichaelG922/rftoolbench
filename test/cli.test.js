@@ -44,7 +44,8 @@ function decodePng(buf) {
   }
   const raw = zlib.inflateSync(Buffer.concat(idat)), bpp = type6 ? 4 : 1;
   assert.strictEqual(raw.length, (w * bpp + 1) * h);
-  assert.ok(type6 || (plte && plte.length === 3 * 256), 'a palette image has its 256 colours');
+  assert.ok(type6 || (plte && plte.length % 3 === 0 && plte.length >= 3 && plte.length <= 3 * 256), 'a palette of 1 to 256 colours');
+  if (!type6) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) assert.ok(3 * raw[y * (w + 1) + 1 + x] < plte.length, 'indices within the palette');
   const px = (x, y) => {
     const i = y * (w * bpp + 1) + 1 + bpp * x;
     return type6 ? [raw[i], raw[i + 1], raw[i + 2], raw[i + 3]] : [plte[3 * raw[i]], plte[3 * raw[i] + 1], plte[3 * raw[i] + 2], 255];
