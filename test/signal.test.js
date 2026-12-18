@@ -133,6 +133,17 @@ test('symbol rate: analog FM is no symbol stream (its stereo pilot made |Δf| li
   assert.strictEqual(JSON.stringify(S.modulationTones(psk(4, 4800, -300), RATE / 2).filter((f) => f >= 4800 / 8 && f < 4800)), "[]");
 });
 
+// From review of 55d13b5: in a short window the spectrum of random FSK data's frequency (a hump near 0 Hz, a few coarse bins
+// wide) passed for a steady tone and rejected the true rate. A tone must now be narrow.
+test('symbol rate: short windows of random FSK keep their rate (the data\'s own spectrum is no tone)', () => {
+  for (const [baud, dev, ms] of [[1200, 2000, 100], [1200, 2000, 50], [2400, 1200, 50], [4800, 2400, 30]]) {
+    for (let seed = 1; seed <= 6; seed++) {
+      const e = S.estimateSymbolRate(fsk(baud, dev, Math.round((RATE * ms) / 1000), seed));
+      assert.ok(e && Math.abs(e.rate / baud - 1) < 0.01, `${baud} baud, ${ms} ms, seed ${seed}: ${JSON.stringify(e && e.rate)}`);
+    }
+  }
+});
+
 test('power-law lines: x² finds BPSK at twice its offset, x⁴ finds QPSK at four times; the wrong order finds nothing clear', () => {
   const bpsk = psk(2, 2400, 700), qpsk = psk(4, 2400, 300);
   const x2 = S.lineSpectrum(bpsk, 'x2').peak;
