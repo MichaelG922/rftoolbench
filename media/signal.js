@@ -265,10 +265,9 @@
     // in the frequency at the symbol rate and its multiples. A far lower tone is slow wander.
     if (found.length) {
       const tones = modulationTones(iq2, maxHz);
-      // a whole multiple (to 0.3 %); at the rate itself only a tone with harmonics of its own (PSK's transitions put a family
-      // of lines there; the FM pilot is a lone sine, and its line in |x|^2 is no symbol rate)
-      const harmonic = (p, r, j) => { const k = Math.round(p / r); return k >= 1 && Math.abs(p / r - k) < 0.003 * k; };
-      const analog = found.filter((l) => tones.some((p, j) => p >= l.rate / 8 && p <= 8 * l.rate && !harmonic(p, l.rate, j)));
+      // a whole multiple of the rate, to 0.3 % (the rate itself included: BPSK with a carrier offset has a lone tone there)
+      const harmonic = (p, r) => { const k = Math.round(p / r); return k >= 1 && Math.abs(p / r - k) < 0.003 * k; };
+      const analog = found.filter((l) => tones.some((p) => p >= l.rate / 8 && p <= 8 * l.rate && !harmonic(p, l.rate)));
       // what stays must be the rate under each line that went (a multiple of it): else the signal is analog throughout
       for (const l of analog) found.splice(found.indexOf(l), 1);
       if (analog.length && !found.every((l) => analog.every((a) => Math.round(a.rate / l.rate) >= 2 && harmonic(a.rate, l.rate)))) return null;
@@ -456,7 +455,7 @@
       if (third && third.share >= l.share / 30) continue;
       // a tone holds a real part of the frequency's variation (the 19 kHz pilot of broadcast FM 1-3 %): steady lines far
       // weaker than that are artefacts (a square wave's aliased harmonics, an empty part of the band)
-      if (family < 0.5 && l.share >= MIN_TONE_SHARE) { tones.push(l.kf * binHz); (tones.harmonics = tones.harmonics || []).push(family > 1.2 * l.share); }
+      if (family < 0.5 && l.share >= MIN_TONE_SHARE) tones.push(l.kf * binHz);
     }
     return tones;
   }

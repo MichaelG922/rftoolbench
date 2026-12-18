@@ -114,7 +114,8 @@ number of samples opens with a note suggesting the datatype may be wrong.
     PSK, QAM, ASK) or of the frequency transitions |Δf| (FSK). A signal filling under half the box (and holding most of
     what is in it) is first filtered to its own band. No rate much wider than that band (1.5×), nor wider than the box, is
     taken, and an unmodulated carrier has none, so the box can be loose. A very wide box around a slow signal (a thousand
-    times its rate) can still give a wrong, low rate: draw the box closer. Or type it, or drag across N symbols on the middle plot
+    times its rate) can still give a wrong, low rate, or none for slow FSK: draw the box closer. Analog modulation (FM
+    voice or broadcast, AM) mostly gives none, but some still gives a rate: a two-tone SSB test its beat note. Or type it, or drag across N symbols on the middle plot
     (N in *drag =*). *Grid* draws the symbol boundaries over the plot, aligned by maximum-energy timing; a click aligns them by
     hand.
   - **Right:** one of

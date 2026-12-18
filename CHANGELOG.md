@@ -43,7 +43,9 @@
   with its multiples. A tone must be narrow (in a short window, random data's spectrum is not), and a square wave's
   family (a 1010 preamble) is no tone.
   Accuracy on digital signals is unchanged (`tools/symrate-sweep.js`); on synthetic NBFM / WFM / AM, false rates fall from
-  43 of 70 boxes to 23. The check costs some 50 ms more per estimate.
+  43 of 70 boxes to 23; on a real broadcast FM capture (`sample/`), from 363 of 462 boxes to 14. Still given: a two-tone
+  SSB test's beat note (700 + 1900 Hz gives 1200). Slow FSK in a box over 300 times its rate may now give none. The check
+  costs some 50 ms more per estimate.
 - **Extraction at an output rate under the selection's bandwidth:** the picker offered 48 / 96 ksps for a 295 kHz signal
   without a word. Such rates now come last, marked as cutting the selection, and the file's description says only the
   middle was kept.
