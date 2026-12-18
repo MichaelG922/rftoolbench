@@ -244,14 +244,16 @@ function applySidecar(d) {
     return;
   }
   const src = path.basename(d.sidecarPath);
-  // The sidecar overrides what the file name guesses but not a self-describing header (null / 0 means "unknown").
-  // A WAV's centre frequency / start time are only ever guesses (auxi chunk, name), so there the sidecar wins.
-  const known = (v) => v !== null && v !== undefined && v !== 0;
+  // The sidecar overrides what the file name guesses but not a self-describing header (null means "unknown"; so does 0 for
+  // the sample rate and start time, but a centre of 0 is a baseband recording: the Metadata dialog writes it for "show
+  // baseband offsets"). A WAV's centre frequency / start time are only ever guesses (auxi chunk, name), so there the
+  // sidecar wins.
+  const known = (v, zero = false) => v !== null && v !== undefined && (zero || v !== 0);
   const force = d.format === 'WAV IQ';
   // numbers, or SI strings as a person might type them ("2.4M", "433.92 MHz")
   const number = (key, min) => {
     const v = meta[key];
-    if (!known(v)) return null;
+    if (!known(v, key === 'center_frequency_hz')) return null;
     const x = typeof v === 'number' ? v : parseSi(v);
     if (Number.isFinite(x) && x >= min) return x;
     d.notes.push(`${src}: ignored ${key} ${JSON.stringify(v)} (expected a number)`);

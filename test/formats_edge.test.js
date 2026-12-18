@@ -186,3 +186,22 @@ test('metadata precedence: header beats sidecar beats file name', () => {
 });
 
 function u32(v) { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); return b; }
+
+test('a sidecar centre of 0 is a baseband recording, not unknown (even over a frequency in the name); a sample rate of 0 is', () => {
+  const dir = tmpdir(), p = path.join(dir, 'SDRSharp_20240101_120000Z_99900000Hz_IQ.cf32');
+  fs.writeFileSync(p, Buffer.alloc(8 * 64));
+  writeSidecar(p + '.meta.json', { sample_rate_hz: 48000, center_frequency_hz: 0 });
+  const d = describe(p);
+  assert.deepStrictEqual([d.centerFreq, d.sources.centerFreq], [0, path.basename(p) + '.meta.json']);
+  writeSidecar(p + '.meta.json', { sample_rate_hz: 0, center_frequency_hz: null });
+  const e = describe(p);
+  assert.ok(e.missing.includes('sampleRate'), 'a rate of 0 is unknown');
+  assert.strictEqual(e.centerFreq, 99.9e6, 'null: the name\'s guess');
+  // the CLI: the centre known, absolute frequencies given, --freq accepted
+  const cli = require('../src/cli');
+  writeSidecar(p + '.meta.json', { sample_rate_hz: 48000, center_frequency_hz: 0 });
+  let out = '';
+  assert.strictEqual(cli.main(['measure', p, '--freq', '-10k:10k', '--no-time-domain'], { stdout: (s) => { out += s; }, stderr: () => {} }), 0);
+  const r = JSON.parse(out);
+  assert.deepStrictEqual([r.center_frequency_hz, r.box.low_hz, r.box.high_hz], [0, -10000, 10000]);
+});

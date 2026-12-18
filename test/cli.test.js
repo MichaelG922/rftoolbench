@@ -235,3 +235,15 @@ test('png: a valid image of the given pixels', () => {
   const img = decodePng(cli.png(3, 2, rgba));
   assert.deepStrictEqual(img.px(2, 1), [...rgba.subarray(20, 24)]);
 });
+
+test('output that cannot be written (a full disk) is one line and exit 1; a reader stopping early is not an error', { skip: !fs.existsSync('/dev/full') && 'no /dev/full' }, () => {
+  const dir = tmpdir(), rec = path.join(dir, 'x.cf32');
+  fs.writeFileSync(rec, Buffer.alloc(8 * 4096));
+  fs.writeFileSync(`${rec}.meta.json`, JSON.stringify({ sample_rate_hz: 48000 }));
+  const fd = fs.openSync('/dev/full', 'w');
+  try {
+    const r = spawnSync(process.execPath, [BIN, 'measure', rec, '--no-time-domain'], { encoding: 'utf8', stdio: ['ignore', fd, 'pipe'] });
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stderr, /^rftoolbench: cannot write the output: ENOSPC \(no space left on the device\)\n$/);
+  } finally { fs.closeSync(fd); }
+});

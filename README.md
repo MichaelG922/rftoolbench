@@ -444,6 +444,9 @@ rftoolbench measure raw.bin --datatype ci16_le --sample-rate 2.4M --center 100M
   - Absolute frequencies are `null` when the recording's centre frequency is unknown; the `offset_` ones are always given.
 - **Metadata:** `--sample-rate`, `--center`, `--datatype` and `--member` give what a file lacks, as in the dev server. Notes
   on the file (several channels, a short file) go to stderr.
+- **Exit codes:** 0 on success (also when a reader such as `head` stops early), 1 on an error, said in one line on stderr
+  (a full disk included), 3 when `score` falls below a minimum. Output closed with `>&-` cannot be told from
+  `> /dev/null` (Node opens `/dev/null` in its place), so it exits 0 with nothing written.
 
 ## Scoring a detector
 

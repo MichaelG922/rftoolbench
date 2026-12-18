@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+- **A sidecar centre frequency of 0** (what the Metadata dialog writes for "show baseband offsets") was read as unknown:
+  the command line refused `--freq` and gave no absolute frequencies, and a frequency guessed from the file name won
+  over it. It now means baseband. A sample rate of 0 is still unknown.
+- **Command line: output that cannot be written** (a full disk) ended in a stack trace; now one line and exit 1.
+
 ### Added
 - **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,
   computed by the worker pool from a temporary SigMF file (the notebook holds only a reference). **Insert Notebook Helper**
