@@ -458,15 +458,23 @@ class IqEditorProvider {
   async pickOutputRate(desc, bandwidthHz, margin, title) {
     const decimation = Math.max(1, Math.floor(desc.sampleRate / (bandwidthHz * margin)));
     const autoRate = desc.sampleRate / decimation;
+    // a rate under the bandwidth keeps only the middle of the signal: offered, but said so, and last
+    const fixed = (r) => (r < bandwidthHz
+      ? { label: `$(warning) ${r / 1e3} ksps`, description: `cuts the ${formatHz(bandwidthHz)} selection to its middle ${formatHz(r)}`, value: r, cut: true }
+      : { label: `${r / 1e3} ksps`, description: 'exact, polyphase resampling after decimation', value: r });
+    const fixedRates = [48000, 96000].map(fixed).sort((x, y) => !!x.cut - !!y.cut);
     const rate = await vscode.window.showQuickPick([
       { label: `Decimated rate: ${formatHz(autoRate).replace('Hz', 'sps')}`, description: `decimate by ${decimation} (bandwidth × ${margin})`, value: null },
-      { label: '48 ksps', description: 'exact, polyphase resampling after decimation', value: 48000 },
-      { label: '96 ksps', description: 'exact, polyphase resampling after decimation', value: 96000 },
+      ...fixedRates.filter((x) => !x.cut),
       { label: 'Exact rate…', value: 'custom' },
+      ...fixedRates.filter((x) => x.cut),
     ], { title });
     if (!rate) return undefined;
     if (rate.value !== 'custom') return rate.value;
-    const v = await vscode.window.showInputBox({ title: 'Exact output sample rate', prompt: 'e.g. 48k, 25k, 1.2M', validateInput: (t) => (parseSi(t) > 0 ? null : 'a positive rate') });
+    const v = await vscode.window.showInputBox({
+      title: 'Exact output sample rate', prompt: `e.g. 48k, 25k, 1.2M (the selection is ${formatHz(bandwidthHz)} wide: a lower rate keeps only its middle)`,
+      validateInput: (t) => (parseSi(t) > 0 ? null : 'a positive rate'),
+    });
     return v === undefined ? undefined : parseSi(v);
   }
 

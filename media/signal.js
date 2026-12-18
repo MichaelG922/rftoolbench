@@ -225,7 +225,9 @@
     // a signal filling little of a wide box: its band alone (the noise around it would swamp |Δf| and |x|^2)
     if (isTone(iq)) return null;
     // the band, when it holds most of what is in the box (another signal beside it: neither narrowed to nor bounded by it)
-    const found1 = signalBand(iq), band = found1 && found1.share >= 0.7 ? found1 : null;
+    const found1 = signalBand(iq), band = found1 && !found1.fills && found1.share >= 0.7 ? found1 : null;
+    // the signal's width: its band, or the box when it fills that (or nothing in it stands out: as flat as the box)
+    const width = band ? band.width : (found1 === FILLS || found1 === null) && iq.bandwidth > 0 ? iq.bandwidth : null;
     const iq2 = upsample2(narrowToSignal(iq, band));
     // a symbol rate is at most the signal's width (with room: a measured width runs short at low SNR), and at most the box's
     // (without one given, 80 % of the rate: the window's rate is a little over its box's width). Never the rate itself: the
@@ -238,6 +240,21 @@
       if (s.peak && s.peak.prominence >= minProminence && (n * s.peak.freq) / iq.rate >= 8 && ((!s.peak.fallback && s.peak.prominence >= 15) || repeats(iq2, kind, s.peak.freq, 2 * maxFft))) {
         found.push({ rate: s.peak.freq, kind, prominence: s.peak.prominence, fallback: !!s.peak.fallback });
       }
+    }
+    // analog FM (broadcast, with its stereo pilot; tones in its audio) is no symbol stream, but a steady tone in its
+    // instantaneous frequency puts lines in |Δf| and, through the box filter, in |x|^2 (at its multiples, and from the audio
+    // beside it): none is a symbol rate
+    // no digital signal is more than 50 times as wide as its symbol rate (linear modulation is about (1 + rolloff) x it, FSK
+    // the rate plus twice the deviation: wide paging FSK, 512 baud at +-4.5 kHz, is under 20): a slower line in a wide signal
+    // is something else, as audio in analog FM turned into ripple by the box clipping it
+    if (width) for (let j = found.length - 1; j >= 0; j--) if (found[j].rate * 50 < width) found.splice(j, 1);
+    // A tone within 8 times of a line found, either way, that is no whole multiple of it is analog modulation (the pilot, an
+    // audio tone). Whole multiples do not count: PSK's own transitions, swung the same way round the origin by a carrier
+    // offset, put lines in the frequency at the symbol rate and its multiples. A far lower tone is slow wander.
+    if (found.length) {
+      const tones = modulationTones(iq2, maxHz);
+      const harmonic = (p, r) => { const k = Math.round(p / r); return k >= 1 && Math.abs(p / r - k) < 0.01 * k; };
+      if (found.some((x) => tones.some((p) => p >= x.rate / 8 && p <= 8 * x.rate && !harmonic(p, x.rate)))) return null;
     }
     if (!found.length) return null;
     // a line that is the spectrum's own peak before one picked out of a hump-less spectrum (the fallback), then the more
@@ -255,8 +272,9 @@
   /** The median of a[k] for k within `half` of `at` (not counting `at` +- `gap`), over entries ok(k) accepts: the floor a peak is
    *  measured against. A median over the whole spectrum would sink with empty, out-of-band bins and make any bump look prominent. */
   /** The band around x's strongest part where its spectrum stands 6 dB over the noise (the median in-box bin of averaged
-   *  spectra of up to 256 points): {centre, width, binHz} in Hz. Null when the signal fills most of the box (no noise to measure
-   *  against), nothing stands out, or the window is short. */
+   *  spectra of up to 256 points): {centre, width, binHz, share} in Hz. FILLS when the signal fills most of the box (no noise to
+   *  measure against); null when nothing stands out or the window is short. */
+  const FILLS = { fills: true }; // signalBand: the signal fills most of the box
   function signalBand(iq) {
     const n = iq.i.length, N = Math.min(256, prevPow2(n / 4)); // at least four segments to average
     if (N < 32) return null;
@@ -275,7 +293,7 @@
     // the noise: the box's median bin, when the signal fills under half the box. When it fills more (a tight box) the median
     // is the signal itself, standing well over the box's quietest tenth (the signal's own skirts): nothing to narrow then.
     const floor = box[box.length >> 1];
-    if (floor > 4 * box[Math.floor(0.1 * box.length)]) return null;
+    if (floor > 4 * box[Math.floor(0.1 * box.length)]) return FILLS;
     let top = 0;
     for (let j = 1; j < N; j++) if (p[j] > p[top]) top = j;
     if (!(p[top] > 4 * floor)) return null;
@@ -319,6 +337,72 @@
     let line = 0;
     for (let j = Math.max(0, top - 4); j <= Math.min(p.length - 1, top + 4); j++) line += p[j] - mu;
     return line >= 0.8 * excess;
+  }
+
+  /** Steady tones modulating x's frequency, as analog FM carries (broadcast FM's 19 kHz stereo pilot; tones in its audio): Hz
+   *  of each narrow line of the instantaneous frequency's spectrum that stands 10 dB over its neighbours in every quarter of
+   *  the window while it and its harmonics hold under half of the frequency's variation (other modulation rides on it). Random symbols leave
+   *  no line in the frequency itself; an FSK preamble's alternation is no steady tone (only part of a burst), and FSK idling
+   *  on one fills the frequency's variation. */
+  function modulationTones(iq, maxHz = Infinity) {
+    // the frequency, averaged down to 2.5 x maxHz (only tones up to the highest rate looked for matter, and a wide box's rate
+    // would leave too few points per hertz)
+    const D = Math.max(1, Math.floor(iq.rate / (2.5 * maxHz))), n = Math.floor((iq.i.length - 1) / D), rate = iq.rate / D;
+    const N = Math.min(16384, prevPow2(n / 4));
+    if (N < 256) return [];
+    const f = new Float64Array(n);
+    for (let j = 0; j < n; j++) {
+      let a = 0;
+      for (let k = j * D + 1; k <= j * D + D; k++) a += Math.atan2(iq.q[k] * iq.i[k - 1] - iq.i[k] * iq.q[k - 1], iq.i[k] * iq.i[k - 1] + iq.q[k] * iq.q[k - 1]);
+      f[j] = a / D;
+    }
+    const w = hann(N), binHz = rate / N, quarters = [];
+    for (let s = 0; s < 4; s++) {
+      const o = Math.floor((s * (n - N)) / 3), re = new Float64Array(N), im = new Float64Array(N);
+      let m = 0;
+      for (let k = 0; k < N; k++) m += f[o + k];
+      m /= N;
+      for (let k = 0; k < N; k++) re[k] = (f[o + k] - m) * w[k];
+      fft(re, im);
+      const p = new Float64Array(N / 2);
+      let total = 0;
+      for (let k = 1; k < N / 2; k++) { p[k] = re[k] * re[k] + im[k] * im[k]; total += p[k]; }
+      const lines = [];
+      for (let k = 4; k < N / 2 - 24; k++) {
+        if (!(p[k] >= p[k - 1] && p[k] > p[k + 1])) continue;
+        const nb = [];
+        for (let d = 4; d <= 24; d++) nb.push(p[k - d] || 0, p[k + d]);
+        nb.sort((a, b) => a - b);
+        if (p[k] < 10 * nb[nb.length >> 1]) continue; // 10 dB: chance peaks do not recur in all four quarters
+        let line = 0;
+        for (let d = -2; d <= 2; d++) line += p[k + d];
+        // where between bins: a parabola through the log powers
+        const a = Math.log(p[k - 1] + 1e-300), b = Math.log(p[k] + 1e-300), c = Math.log(p[k + 1] + 1e-300), den = a - 2 * b + c;
+        lines.push({ k, kf: k + (den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den)) : 0), share: total > 0 ? line / total : 0 });
+      }
+      quarters.push(lines);
+    }
+    // lines in every quarter, with their mean share
+    const steady = [];
+    for (const { k } of quarters[0]) {
+      const at = quarters.map((q) => q.find((l) => Math.abs(l.k - k) <= 1));
+      if (at.every(Boolean)) steady.push({ k, kf: at.reduce((a, l) => a + l.kf, 0) / 4, share: at.reduce((a, l) => a + l.share, 0) / 4 });
+    }
+    // a line and its harmonics are one waveform (FSK idling on 1010 is a square wave: its third harmonic alone holds a tenth)
+    // (h is b's m-th harmonic when within a bin plus a tenth of one per harmonic of m times b, b's place being known to about
+    // that, interpolated; and no stronger than 2 / m of b, as a waveform's harmonics fade: the FM pilot is no harmonic of
+    // an audio tone far below it)
+    const isHarmonic = (h, b) => {
+      const m = Math.round(h.kf / b.kf);
+      return m >= 1 && Math.abs(h.kf - m * b.kf) <= 1 + 0.1 * m && (m === 1 || h.share <= (2 / m) * b.share);
+    };
+    const tones = [];
+    for (const l of steady) {
+      if (steady.some((b) => b.k < l.k - 1 && Math.round(l.kf / b.kf) >= 2 && isHarmonic(l, b))) continue; // a harmonic
+      const family = steady.filter((h) => isHarmonic(h, l)).reduce((a, h) => a + h.share, 0);
+      if (family < 0.5) tones.push(l.kf * binHz);
+    }
+    return tones;
   }
 
   /** x kept to its band (signalBand), widened by a quarter and tapered, when that is under half the box (iq.bandwidth, else
@@ -654,5 +738,5 @@
     return { alphas, coh, dAlpha, frames: P, peak };
   }
 
-  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, symbolPhase, eye, ccdf, persistence, occupancy, audioPost, estimatePeriod, fold, cyclicProfile, KINDS };
+  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, modulationTones, symbolPhase, eye, ccdf, persistence, occupancy, audioPost, estimatePeriod, fold, cyclicProfile, KINDS };
 })(typeof window !== 'undefined' ? window : globalThis);

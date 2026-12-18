@@ -575,12 +575,17 @@ No build step and no dependencies: the tests use Node's built-in runner (Node 18
 ```bash
 node --test test/*.test.js                               # ~280 unit tests, about a minute (see below)
 node tools/devserver.js <recording> [--candidates FILE]  # the viewer in a browser, same host code (UI work / tests)
+node tools/symrate-sweep.js [--seed 1] [--count 40]      # symbol-rate estimator accuracy and false alarms (before / after a change)
 python3 tools/package_vsix.py                            # -> dist/rftoolbench-<version>.vsix (no Node tooling needed)
 npx @vscode/vsce package                                 # or the standard packager (honours .vscodeignore)
 code --install-extension dist/rftoolbench-<version>.vsix # then: Developer: Reload Window
 ```
 
-The tests use synthetic recordings written to a temporary folder, so they need no sample data:
+The tests use synthetic recordings written to a temporary folder, so they need no sample data. Real captures go in
+`sample/` (git ignores it): `test/sample.test.js` describes, measures and renders every recording there, and holds one
+with a `<name>.expect.json` beside it to what it says, for example
+`{"symbol_rate": null, "occupied_bandwidth_hz": [100000, 250000], "box": {"time": "0:5", "freq": "99.8M:100M"}}`
+(no symbol rate expected: analog FM). It is skipped when `sample/` holds no recordings.
 
 | File | Covers |
 |---|---|

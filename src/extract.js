@@ -143,7 +143,9 @@ async function runExtraction({ desc, candidate, options = {}, outputBase, onProg
   const numSamples = p.resample ? p.resample.nOut : p.nDec;
   const description = `RF Toolbench extraction of ${path.basename(desc.dataPath)}${desc.member ? ` (array ${desc.member})` : ''}: ${(candidate.frequency_hz / 1e6).toFixed(6)} MHz, `
     + `${(candidate.bandwidth_hz / 1e3).toFixed(3)} kHz wide, ${candidate.start_time_s.toFixed(6)}-${candidate.end_time_s.toFixed(6)} s `
-    + `(guard ${p.guard} s); FIR decimation ${p.q}` + (p.resample ? `, resampled ${p.resample.up}/${p.resample.down} to ${p.outRate.toFixed(3)} sps` : '');
+    + `(guard ${p.guard} s); FIR decimation ${p.q}` + (p.resample ? `, resampled ${p.resample.up}/${p.resample.down} to ${p.outRate.toFixed(3)} sps` : '')
+    // an output rate under the selection's bandwidth keeps only its middle: say so, or the description overstates the file
+    + (p.outRate < candidate.bandwidth_hz ? `; only the middle ${(p.outRate / 1e3).toFixed(3)} kHz kept (the output rate is under the bandwidth)` : '');
   const capture = { 'core:sample_start': 0, 'core:frequency': candidate.frequency_hz };
   const datetime = offsetDatetime(desc.datetime, p.tStart);
   if (datetime) capture['core:datetime'] = datetime;

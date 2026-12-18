@@ -36,6 +36,17 @@
 - **Show Another Array of the .npz:** switches the open viewer to another array of the file in place, with that array's
   metadata, markers and view; it used to take closing the tab and opening the file again. A Run tool bound to rerun on
   save keeps working on the array its box was drawn on.
+- **Symbol rate on analog FM:** a broadcast FM station was given a confident "symbol rate" (76 kHz: four times its
+  19 kHz stereo pilot, or audio turned into envelope ripple). A steady tone modulating a signal's frequency (no whole
+  multiple of the line found) now means analog modulation, with no symbol rate; so does a line under 1/50 of the signal's
+  width. Accuracy on digital signals is unchanged (`tools/symrate-sweep.js`).
+- **Extraction at an output rate under the selection's bandwidth:** the picker offered 48 / 96 ksps for a 295 kHz signal
+  without a word. Such rates now come last, marked as cutting the selection, and the file's description says only the
+  middle was kept.
+
+### Added
+- `test/sample.test.js`: every recording in `sample/` (not in git) measured and rendered, held to `<name>.expect.json`.
+- `tools/symrate-sweep.js`: the symbol-rate estimator's accuracy and false alarms over seeded random signals.
 - **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,
   computed by the worker pool from a temporary SigMF file (the notebook holds only a reference). **Insert Notebook Helper**
   adds the helper as a cell; **Open in viewer** opens the full viewer. An output from a kernel on another machine (whose

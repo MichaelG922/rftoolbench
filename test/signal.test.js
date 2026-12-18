@@ -104,6 +104,35 @@ test('symbol rate: the power envelope finds filtered PSK, the frequency transiti
   assert.strictEqual(S.estimateSymbolRate(noise(1 << 15)), null, 'neither has noise');
 });
 
+/** Broadcast-style FM at 250 ksps: audio tones and noise plus a 19 kHz stereo pilot (10 % of the 75 kHz deviation). */
+function broadcastFm(n = 1 << 17, seed = 9) {
+  const r = rng(seed), fs = 250e3, I = new Float32Array(n), Q = new Float32Array(n);
+  let ph = 0, lp = 0;
+  for (let k = 0; k < n; k++) {
+    const t = k / fs;
+    lp += 0.05 * (r() - 0.5 - lp); // programme: low-passed noise
+    const m = 0.4 * Math.sin(2 * Math.PI * 1100 * t) + 0.25 * Math.sin(2 * Math.PI * 5300 * t) + 4 * lp + 0.1 * Math.sin(2 * Math.PI * 19e3 * t);
+    ph += (2 * Math.PI * 75e3 * m) / fs;
+    I[k] = Math.cos(ph) + 0.01 * (r() - 0.5); Q[k] = Math.sin(ph) + 0.01 * (r() - 0.5);
+  }
+  return { i: I, q: Q, rate: fs, t0: 0, bandwidth: 200e3 };
+}
+
+test('symbol rate: analog FM is no symbol stream (its stereo pilot made |Δf| lines at 38 / 76 kHz); FSK idling on 1010 keeps its rate', () => {
+  const fm = broadcastFm();
+  assert.ok(S.modulationTones(fm, 125e3).some((f) => Math.abs(f - 19e3) < 50), `the pilot found: ${S.modulationTones(fm, 125e3)}`);
+  assert.strictEqual(S.estimateSymbolRate(fm), null);
+  // FSK alternating for the whole window: its frequency a square wave at half the rate, which holds all of its variation
+  const n = 1 << 16, baud = 2400, sps = RATE / baud, I = new Float32Array(n), Q = new Float32Array(n);
+  let ph = 0;
+  for (let k = 0; k < n; k++) { ph += (2 * Math.PI * 2400 * (Math.floor(k / sps) % 2 ? 1 : -1)) / RATE; I[k] = Math.cos(ph); Q[k] = Math.sin(ph); }
+  const e = S.estimateSymbolRate({ i: I, q: Q, rate: RATE, t0: 0 });
+  assert.ok(e && Math.abs(e.rate / baud - 1) < 0.005, JSON.stringify(e));
+  // random FSK and PSK: no tones in their frequency
+  assert.strictEqual(JSON.stringify(S.modulationTones(fsk(1200, 2000), RATE / 2).filter((f) => f >= 1200 / 8)), "[]");
+  assert.strictEqual(JSON.stringify(S.modulationTones(psk(4, 4800, -300), RATE / 2).filter((f) => f >= 4800 / 8 && f < 4800)), "[]");
+});
+
 test('power-law lines: x² finds BPSK at twice its offset, x⁴ finds QPSK at four times; the wrong order finds nothing clear', () => {
   const bpsk = psk(2, 2400, 700), qpsk = psk(4, 2400, 300);
   const x2 = S.lineSpectrum(bpsk, 'x2').peak;

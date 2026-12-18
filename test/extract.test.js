@@ -69,6 +69,35 @@ test('exact output rate via the polyphase resampler', async () => {
   assert.ok(Math.abs(s.freq - 5e3) <= s.colHz, `tone at ${s.freq}`);
 });
 
+test('an output rate under the bandwidth: the description says only the middle was kept', async () => {
+  const src = recording(tmpdir(), 'two_tones.cf32', 'cf32_le');
+  const cut = await extract(src, { ...options, output_rate: 48000 }, { ...candidate, bandwidth_hz: 200e3 });
+  const descOf = (r) => JSON.parse(fs.readFileSync(r.done.meta_path, 'utf8')).global['core:description'];
+  assert.match(descOf(cut), /200\.000 kHz wide.*only the middle 48\.000 kHz kept/);
+  const whole = await extract(src, { ...options, output_rate: 48000 });
+  assert.doesNotMatch(descOf(whole), /only the middle/);
+});
+
+test('the output-rate picker: rates under the selection\'s bandwidth come last, marked as cutting it', async (t) => {
+  const stubs = require('./vscode-stub');
+  const stub = stubs.create(), uninstall = stubs.install(stub);
+  for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k];
+  const { IqEditorProvider } = require('../src/editor');
+  const provider = new IqEditorProvider({ workspaceState: stubs.memento(), globalState: stubs.memento(), extensionUri: stub.vscode.Uri.file('/ext') }, { allocChannel: () => 0 });
+  t.after(() => { uninstall(); for (const k of Object.keys(require.cache)) if (k.includes(`${path.sep}src${path.sep}`)) delete require.cache[k]; });
+  const desc = { sampleRate: 2e6 };
+  stub.answers.quickPick.push((items) => items[items.length - 1]);
+  assert.strictEqual(await provider.pickOutputRate(desc, 295e3, 2, 'wide'), 96000);
+  const wide = stub.log.quickPick[0].items;
+  assert.deepStrictEqual(wide.map((i) => i.value), [null, 'custom', 48000, 96000]);
+  assert.match(wide[2].description, /cuts the 295(\.0)? kHz selection to its middle 48(\.0)? kHz/);
+  stub.answers.quickPick.push((items) => items[1]);
+  assert.strictEqual(await provider.pickOutputRate(desc, 25e3, 2, 'narrow'), 48000);
+  const narrow = stub.log.quickPick[1].items;
+  assert.deepStrictEqual(narrow.map((i) => i.value), [null, 48000, 96000, 'custom']);
+  assert.ok(narrow.every((i) => !/cuts/.test(i.description || '')));
+});
+
 test('headered formats: .sdriq (32-byte header, 24-bit) and 24-bit WAV read through their offsets', async () => {
   const dir = tmpdir();
   const iq = tones(N, FS, [{ f: WANTED, amp: 0.4 }, { f: OTHER, amp: 0.4 }]);
