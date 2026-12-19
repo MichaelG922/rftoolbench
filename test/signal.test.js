@@ -480,3 +480,85 @@ test('symbol rate: slow FSK in a box far wider than it keeps its rate (#18)', { 
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #17: analog signals that got a rate with no word of doubt. FM whose frequency is one sine (a test tone, CTCSS alone) gave
+// twice its frequency, and an SSB two-tone test its beat note. But a 1010 preamble is a sine on the frequency as well, and cut
+// by a box to its middle pair of lines, two beating tones: the window cannot tell them apart, so the rate stays, marked
+// (tone: the sine's Hz; twoTones: the pair's). FSK at a whole modulation index, two lines too, keeps a constant envelope and
+// is no pair.
+const SR17 = (() => {
+  const formats = require('../src/iq/formats');
+  const { SampleReader } = require('../src/iq/reader');
+  const { timeDomain } = require('../src/dsp/analysis');
+  const P = 2 * Math.PI;
+  let seed = 9;
+  const U = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const G = () => Math.sqrt(-2 * Math.log(U() + 1e-12)) * Math.cos(P * U());
+  // the estimate for x (sample k -> [i, q]) with noise (SNR over the whole band), boxed as the viewer does
+  const estimate = (dir, name, FS, N, iqAt, snr, boxHz) => {
+    const buf = new Float32Array(2 * N), sd = 10 ** (-snr / 20) / Math.SQRT2;
+    for (let k = 0; k < N; k++) { const [a, b] = iqAt(k); buf[2 * k] = 0.3 * (a + sd * G()); buf[2 * k + 1] = 0.3 * (b + sd * G()); }
+    const base = path.join(dir, name);
+    fs.writeFileSync(`${base}.sigmf-data`, Buffer.from(buf.buffer));
+    fs.writeFileSync(`${base}.sigmf-meta`, JSON.stringify({ global: { 'core:datatype': 'cf32_le', 'core:sample_rate': FS, 'core:version': '1.0.0' }, captures: [{ 'core:sample_start': 0, 'core:frequency': 0 }], annotations: [] }));
+    const desc = formats.describe(`${base}.sigmf-meta`), reader = new SampleReader(formats.workerView(desc));
+    try { return S.estimateSymbolRate(timeDomain(reader, desc, { t0: 0, t1: N / FS, f0: -boxHz / 2, f1: boxHz / 2 }).iq); } finally { reader.close(); }
+  };
+  // FM of mod(t) at dev Hz
+  const fm = (FS, dev, mod) => { let ph = 0; return (k) => { ph += (P * dev * mod(k / FS)) / FS; return [Math.cos(ph), Math.sin(ph)]; }; };
+  // 2-FSK at rate, +-dev, bits(n) -> 0 / 1, rectangular or Gaussian-filtered (bt)
+  const fsk = (FS, rate, dev, bits, bt = 0) => {
+    const sps = FS / rate, sq = (k) => (bits(Math.floor(k / sps)) ? 1 : -1);
+    if (!bt) return fm(FS, dev, (t) => sq(Math.round(t * FS)));
+    const sig = (Math.sqrt(Math.log(2)) / (P * bt)) * sps, Lh = Math.ceil(4 * sig), h = [];
+    for (let j = -Lh; j <= Lh; j++) h.push(Math.exp(-(j * j) / (2 * sig * sig)));
+    const hs = h.reduce((a, b) => a + b, 0);
+    return fm(FS, dev, (t) => { const k = Math.round(t * FS); let a = 0; for (let j = -Lh; j <= Lh; j++) a += sq(k + j) * h[j + Lh]; return a / hs; });
+  };
+  const random = () => { const b = []; return (n) => (b[n] ??= U() < 0.5 ? 1 : 0); };
+  return { estimate, fm, fsk, random, P };
+})();
+
+test('symbol rate: FM test tones, CTCSS alone and a two-tone test give none, or a rate marked as maybe theirs (#17)', { timeout: 120000 }, () => {
+  const { estimate, fm, P } = SR17, FS = 250e3, N = 250000;
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'rftb-17-'));
+  const twoTone = (k) => [0.5 * (Math.cos((P * 700 * k) / FS) + Math.cos((P * 1900 * k) / FS)), 0.5 * (Math.sin((P * 700 * k) / FS) + Math.sin((P * 1900 * k) / FS))];
+  try {
+    for (const [name, at, snr, box, mark] of [
+      ['fm-1k-dev3k', fm(FS, 3000, (t) => Math.sin(P * 1000 * t)), 30, 12.5e3, 'tone'],
+      ['fm-1k-dev1200', fm(FS, 1200, (t) => Math.sin(P * 1000 * t)), 30, 6e3, 'tone'],
+      ['ctcss-100-dev600', fm(FS, 600, (t) => Math.sin(P * 100 * t)), 30, 3e3, 'tone'],
+      ['ctcss-250-dev600', fm(FS, 600, (t) => Math.sin(P * 250.3 * t)), 10, 12.5e3, 'tone'],
+      ['two-tone', twoTone, 12, 6e3, 'twoTones'],
+      ['two-tone-wide', twoTone, 30, 20e3, 'twoTones'],
+    ]) {
+      const e = estimate(dir, name, FS, N, at, snr, box);
+      assert.ok(e === null || e[mark], `${name}: ${JSON.stringify(e)}`);
+    }
+    // the marks name the tone (or pair) itself
+    const e = estimate(dir, 'fm-1k', FS, N, fm(FS, 3000, (t) => Math.sin(P * 1000 * t)), 30, 12.5e3);
+    if (e) assert.ok(Math.abs(e.tone - 1000) < 10, JSON.stringify(e));
+    const t = estimate(dir, 'tt', FS, N, twoTone, 30, 20e3);
+    if (t) assert.ok(Math.abs(t.twoTones[0] - 700) < 20 && Math.abs(t.twoTones[1] - 1900) < 20, JSON.stringify(t));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('symbol rate: FSK preambles at any index and FSK at a whole index keep their rates (#17)', { timeout: 120000 }, () => {
+  const { estimate, fsk, random } = SR17;
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'rftb-17b-'));
+  const alt = (n) => n & 1;
+  try {
+    for (const [name, FS, dur, rate, dev, bits, bt, box] of [
+      ['gfsk-alt-h5', 250e3, 1, 1200, 3000, alt, 0.5, 10e3], // the alternation: an FM tone at 600 Hz, index 5
+      ['pocsag-alt', 250e3, 1, 512, 4500, alt, 0.5, 19e3], // index 17.6
+      ['gfsk-alt-h1', 250e3, 1, 9600, 4800, alt, 0.5, 30e3], // mostly two lines at +-4800
+      ['rect-alt-cut', 250e3, 0.05, 4800, 4800, alt, 0, 8640], // cut to its middle pair: two tones beating at 4800
+      ['cpfsk-h1', 50e3, 1, 1200, 600, random(), 0, 1920], // random data at a whole index: two lines, constant envelope
+      ['cpfsk-h2-cut', 50e3, 1, 300, 300, random(), 0, 720],
+    ]) {
+      const e = estimate(dir, name, FS, Math.round(FS * dur), fsk(FS, rate, dev, bits, bt), 30, box);
+      assert.ok(e && Math.abs(e.rate / rate - 1) < 0.01, `${name}: ${JSON.stringify(e)}`);
+      if (name.startsWith('cpfsk')) assert.ok(!e.tone && !e.twoTones, `${name} marked: ${JSON.stringify(e)}`);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

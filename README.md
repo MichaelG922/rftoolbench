@@ -115,8 +115,10 @@ number of samples opens with a note suggesting the datatype may be wrong.
     what is in it) is first filtered to its own band. No rate much wider than that band (1.5×), nor wider than the box, is
     taken, and an unmodulated carrier has none, so the box can be loose. A very wide box around a slow signal (a thousand
     times its rate) can still give a wrong, low rate: draw the box closer. Analog modulation (FM
-    voice or broadcast, AM) mostly gives none, but some still gives a rate: a two-tone SSB test its beat note. Or type it, or drag across N symbols on the middle plot
-    (N in *drag =*). *Grid* draws the symbol boundaries over the plot, aligned by maximum-energy timing; a click aligns them by
+    voice or broadcast, AM) mostly gives none, but some still gives a rate: FM voice, a quiet broadcast FM station's stereo
+    pilot. A rate that may be an FM tone's (twice it: the frequency is one sine, as a 1010 preamble's is) or two tones'
+    beat (an SSB two-tone test; a preamble cut to two lines) says so in the note. Or type it, or drag across N symbols on
+    the middle plot (N in *drag =*). *Grid* draws the symbol boundaries over the plot, aligned by maximum-energy timing; a click aligns them by
     hand.
   - **Right:** one of
     - **Constellation:** the raw I/Q density.

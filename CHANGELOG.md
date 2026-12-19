@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Fixed
+- **Symbol rates on FM tones and two-tone tests:** an FM signal whose frequency is a single sine (a 1 kHz test tone, CTCSS
+  alone) gave twice the tone (2000, 200, 500.6 Hz), and an SSB two-tone test its beat note (1200 Hz), with no word of doubt.
+  A window cannot tell these from a 1010 preamble: its frequency is a sine at half the rate too (at any modulation index:
+  POCSAG's swings 17 times its frequency), and a box cutting it to its middle pair of lines leaves two beating tones. So the
+  rate stays, and the estimate says what else it may be: *or an FM tone at 1000 Hz* (when the frequency is one sine swinging
+  further than its own frequency) or *or two tones (700 and 1900 Hz) beating* (two narrow lines holding 80 % of the power,
+  whose sum swings in amplitude at their spacing, which FSK at a whole modulation index, also two lines, does not). The CLI
+  reports them as `or_fm_tone_hz` / `or_two_tones_hz`. Rates are as before. (#17)
 - **Occupancy against a Flat mask:** noise alone read 8.5 % occupied (a pure-noise recording, at the default margin): the
   line is set against the averaged trace, but rows hold single frames or per-bin peaks. It is now raised to where noise
   reaches in one cell in a thousand for the rows' statistic (given in the caption): about 0.1-0.4 %, in either row mode.
@@ -62,7 +70,7 @@
   family (a 1010 preamble) is no tone.
   Accuracy on digital signals is unchanged (`tools/symrate-sweep.js`); on synthetic NBFM / WFM / AM, false rates fall from
   43 of 70 boxes to 23; on a real broadcast FM capture (`sample/`), from 363 of 462 boxes to 14. Still given: a two-tone
-  SSB test's beat note (700 + 1900 Hz gives 1200). The check costs some 50 ms more per estimate. The signal's width is the
+  SSB test's beat note (700 + 1900 Hz gives 1200; now marked as possibly theirs, #17). The check costs some 50 ms more per estimate. The signal's width is the
   narrower of its measured band and the band holding 99 % of its power: slow FSK at high SNR in a wide box (512 baud in
   100-200 kHz) stood its skirts over the noise far out and lost its rate. The cost: some analog signals in a wide box at high
   SNR, which the measured width had ruled out, now give a rate (FM voice or a test tone in 50-200 kHz, AM voice at 40 dB in

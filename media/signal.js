@@ -223,7 +223,8 @@
     // |x|^2 and Δf have twice the bandwidth of x: at an I/Q rate just over the signal's width (a tight box) the line at the
     // symbol rate would fold back to rate - Rs, so work at twice the rate
     // a signal filling little of a wide box: its band alone (the noise around it would swamp |Δf| and |x|^2)
-    if (isTone(iq)) return null;
+    const pair = {};
+    if (isTone(iq, pair)) return null;
     // the band, when it holds most of what is in the box (another signal beside it: neither narrowed to nor bounded by it)
     const found1 = signalBand(iq), band = found1 && !found1.fills && found1.share >= 0.7 ? found1 : null;
     // the signal's width: its band, or the box when it fills that (or nothing in it stands out: as flat as the box)
@@ -266,8 +267,10 @@
     // faint steady lines far above its rate, which can reject the rate's harmonic but not the rate); anything else goes too.
     // Whole multiples do not count: PSK's own transitions, swung the same way round the origin by a carrier offset, put lines
     // in the frequency at the symbol rate and its multiples. A far lower tone is slow wander.
+    let sines = [];
     if (found.length) {
       const tones = modulationTones(iq2, maxHz);
+      sines = tones.sines || [];
       // a whole multiple of the rate, to 0.3 % (the rate itself included: BPSK with a carrier offset has a lone tone there)
       const harmonic = (p, r) => { const k = Math.round(p / r); return k >= 1 && Math.abs(p / r - k) < 0.003 * k; };
       const analog = found.filter((l) => tones.some((p) => p >= l.rate / 8 && p <= 8 * l.rate && !harmonic(p, l.rate)));
@@ -281,11 +284,18 @@
     found.sort((a, b) => a.fallback - b.fallback || b.prominence - a.prominence);
     // both lines found, one a whole multiple of the other: the lower is the symbol rate, the higher its harmonic (an FSK
     // burst's envelope, band-limited, can ripple at 4x its baud more prominently than its transitions show the baud itself)
+    let pick = found[0];
     if (found.length === 2) {
       const [hi, lo] = found[0].rate > found[1].rate ? found : [found[1], found[0]], k = Math.round(hi.rate / lo.rate);
-      if (k >= 2 && Math.abs(hi.rate / lo.rate - k) < 0.01 * k) return plain(lo);
+      if (k >= 2 && Math.abs(hi.rate / lo.rate - k) < 0.01 * k) pick = lo;
     }
-    return plain(found[0]);
+    const r = plain(pick);
+    // the frequency one sine at half the rate (or at it): a 1010 preamble's, or an FM tone's (tone: its Hz)
+    const sine = sines.find((p) => Math.abs((2 * p) / r.rate - 1) < 0.01 || Math.abs(p / r.rate - 1) < 0.01);
+    if (sine) r.tone = sine;
+    // or two tones beating at the rate (pair.hz, from isTone)
+    if (pair.hz && Math.abs((pair.hz[1] - pair.hz[0]) / r.rate - 1) < 0.01) r.twoTones = pair.hz;
+    return r;
   }
 
   /** The median of a[k] for k within `half` of `at` (not counting `at` +- `gap`), over entries ok(k) accepts: the floor a peak is
@@ -354,10 +364,10 @@
     return { centre: ((lo + hi) / 2 - N / 2) * binHz, width: (hi - lo + 1) * binHz, binHz, share: all > 0 ? inBand / all : 0 };
   }
 
-  /** Whether x is an unmodulated carrier: one fine-resolution line (a hann spectrum of up to 65536 points) holding over 80 % of
+  /** Whether x is an unmodulated carrier (and in pair.hz, two beating tones' Hz: see below): one fine-resolution line (a hann spectrum of up to 65536 points) holding over 80 % of
    *  the power that stands over the noise in the box. A tone has no symbol rate, but with noise beside it |x|^2 and Δf show
    *  the noise band's edges, as far from the tone as the box's edges are. */
-  function isTone(iq) {
+  function isTone(iq, pair = {}) {
     const n = iq.i.length, N = Math.min(65536, prevPow2(n));
     if (N < 64) return false;
     const re = new Float64Array(N), im = new Float64Array(N), w = hann(N), o = (n - N) >> 1;
@@ -375,9 +385,47 @@
     let top = 0, excess = 0;
     for (let j = 0; j < p.length; j++) { excess += p[j] - mu; if (p[j] > p[top]) top = j; }
     if (!(excess > 0.5 * mu * Math.sqrt(p.length) * 4)) return false; // nothing clearly over the noise
+    // (p is in the FFT's order, 0 Hz first and the negative frequencies at its end: a ring around 0 Hz)
+    const L = p.length, ring = (j) => ((j % L) + L) % L;
     let line = 0;
-    for (let j = Math.max(0, top - 4); j <= Math.min(p.length - 1, top + 4); j++) line += p[j] - mu;
-    return line >= 0.8 * excess;
+    for (let j = Math.max(0, top - 4); j <= Math.min(L - 1, top + 4); j++) line += p[j] - mu;
+    if (line >= 0.8 * excess) return true;
+    for (let d = -4; d <= 4; d++) p[ring(top + d)] = 0; // (its leakage across 0 Hz too, before looking for a second line)
+    // Or two lines (set in pair.hz, not counted as a carrier): a two-tone test (SSB's, 700 + 1900 Hz), whose beat makes a line
+    // in |x|^2 that is no symbol rate (#17). But a 1010 preamble cut by a box to its middle pair of lines is two tones too,
+    // beating at its rate: the estimate keeps the rate and says it may be the pair's beat.
+    // The second must be a line too, clear of the first: 15 dB over the bins 6 away (a hann window's leakage there is some
+    // 50 dB down; a keyed carrier's spectrum beside its line, cut by a tight box, is a smooth hump). And the two must beat:
+    // two tones' sum swings in amplitude at their spacing (fully, when they are equal), while FSK, whose spectrum at a whole
+    // modulation index is also mostly two lines (and a 1010 preamble's always), keeps a constant envelope, or near one: cut by
+    // a box narrower than it, its envelope swings some 40 % (two tones: 2ab / (a^2 + b^2), 0.8 at 2:1 in amplitude).
+    let second = 0;
+    for (let j = 1; j < L; j++) if (p[j] > p[second]) second = j;
+    const apart = Math.min(Math.abs(second - top), L - Math.abs(second - top));
+    if (apart <= 10 || !(p[second] > 30 * Math.max(p[ring(second - 6)], p[ring(second + 6)]))) return false;
+    for (let d = -4; d <= 4; d++) { const j = ring(second + d); if (p[j] > 0) line += p[j] - mu; }
+    if (line < 0.8 * excess) return false;
+    const hz = (j) => (f[j] < N / 2 ? f[j] : f[j] - N) * binHz;
+    if (beatDepth(iq, o, N, Math.abs(hz(second) - hz(top)), binHz) >= 0.6) pair.hz = [hz(top), hz(second)].sort((a, b) => a - b);
+    return false;
+  }
+
+  /** How deeply |x|^2 swings at df Hz (searched to a bin either side, binHz), over x's N samples from o: the amplitude of its
+   *  line there over its mean. Two equal tones df apart: 1; constant-envelope modulation: near 0. */
+  function beatDepth(iq, o, N, df, binHz) {
+    const e = new Float64Array(N);
+    let mean = 0;
+    for (let k = 0; k < N; k++) { e[k] = iq.i[o + k] * iq.i[o + k] + iq.q[o + k] * iq.q[o + k]; mean += e[k]; }
+    mean /= N;
+    if (!(mean > 0)) return 0;
+    let best = 0;
+    for (let s = -4; s <= 4; s++) {
+      const w = (2 * Math.PI * (df + (s / 4) * binHz)) / iq.rate;
+      let re = 0, im = 0;
+      for (let k = 0; k < N; k++) { re += (e[k] - mean) * Math.cos(w * k); im -= (e[k] - mean) * Math.sin(w * k); }
+      best = Math.max(best, (2 * Math.hypot(re, im)) / N);
+    }
+    return best / mean;
   }
 
   /** Steady tones modulating x's frequency, as analog FM carries (broadcast FM's 19 kHz stereo pilot; tones in its audio): Hz
@@ -399,11 +447,15 @@
     const N = Math.min(16384, prevPow2(n / 4));
     if (N < 256) return [];
     const f = new Float64Array(n);
+    let fSum = 0, fSq = 0;
     for (let j = 0; j < n; j++) {
       let a = 0;
       for (let k = j * D + 1; k <= j * D + D; k++) a += Math.atan2(iq.q[k] * iq.i[k - 1] - iq.i[k] * iq.q[k - 1], iq.i[k] * iq.i[k - 1] + iq.q[k] * iq.q[k - 1]);
       f[j] = a / D;
+      fSum += f[j]; fSq += f[j] * f[j];
     }
+    // the frequency's spread, Hz^2 (f is radians per sample at iq.rate)
+    const fVarHz = Math.max(0, fSq / n - (fSum / n) ** 2) * (iq.rate / (2 * Math.PI)) ** 2;
     const w = hann(N), binHz = rate / N, quarters = [], avg = new Float64Array(N / 2);
     for (let s = 0; s < 4; s++) {
       const o = Math.floor((s * (n - N)) / 3), re = new Float64Array(N), im = new Float64Array(N);
@@ -448,7 +500,8 @@
       const m = Math.round(h.kf / b.kf);
       return m >= 1 && Math.abs(h.kf - m * b.kf) <= 1 + 0.1 * m && (m === 1 || h.share <= (2 / m) * b.share);
     };
-    const tones = [];
+    const tones = [], sines = [];
+    tones.sines = sines;
     for (const l of steady) {
       if (steady.some((b) => b.k < l.k - 1 && Math.round(l.kf / b.kf) >= 2 && isHarmonic(l, b))) continue; // a harmonic
       const family = steady.filter((h) => isHarmonic(h, l)).reduce((a, h) => a + h.share, 0);
@@ -459,6 +512,14 @@
       // a tone holds a real part of the frequency's variation (the 19 kHz pilot of broadcast FM 1-3 %): steady lines far
       // weaker than that are artefacts (a square wave's aliased harmonics, an empty part of the band)
       if (family < 0.5 && l.share >= MIN_TONE_SHARE) tones.push(l.kf * binHz);
+      // a tone that is all the frequency does, swinging it further than its own frequency (modulation index over 1): a test
+      // tone or CTCSS alone, or as well a 1010 preamble filling the window (smoothed, a sine at half the rate, its swing near
+      // the FSK's index: POCSAG's is 7.5). No telling them apart from the window: such sines (tones.sines) do not reject a
+      // rate, they mark it as possibly a tone's (#17)
+      else if (family >= 0.5) {
+        const fHz = l.kf * binHz, peak = Math.sqrt(2 * Math.min(1, family) * fVarHz);
+        if (fHz > 0 && peak / fHz > 1) sines.push(fHz);
+      }
     }
     return tones;
   }
