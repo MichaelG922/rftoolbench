@@ -210,7 +210,28 @@
   /** The symbol rate as the most prominent line of the env and fsk spectra. -> {rate, kind, prominence} or null when neither line
    *  stands at least `minProminence` dB over its spectrum's median (no periodic symbol structure found). */
   const plain = ({ rate, kind, prominence }) => ({ rate, kind, prominence });
-  function estimateSymbolRate(iq, { minProminence = 10, maxFft = 65536 } = {}) {
+  function estimateSymbolRate(iq, opts = {}) {
+    const r = estimateRate(iq, opts);
+    // A DC offset (a receiver's spike at the box's centre) added to a constant-envelope signal (FSK, GFSK) halves the rate
+    // found or hides it: x + d has |x + d|^2 swinging with x's phase. Without it (x less the window's mean) the envelope is
+    // flat again; OOK / ASK / AM lose their own carrier that way and do not (nor do an FM tone's sidebands, which beat).
+    // Taken only when it finds what x did not: a rate where x had none, or twice x's. (#17)
+    const n = iq.i.length;
+    if (n < 256 || (r && r.twoTones)) return r;
+    let mi = 0, mq = 0, pw = 0;
+    for (let k = 0; k < n; k++) { mi += iq.i[k]; mq += iq.q[k]; pw += iq.i[k] * iq.i[k] + iq.q[k] * iq.q[k]; }
+    mi /= n; mq /= n; pw /= n;
+    if (!(mi * mi + mq * mq >= 0.1 * pw)) return r;
+    const I = new Float32Array(n), Q = new Float32Array(n);
+    let e1 = 0, e2 = 0;
+    for (let k = 0; k < n; k++) { I[k] = iq.i[k] - mi; Q[k] = iq.q[k] - mq; const e = I[k] * I[k] + Q[k] * Q[k]; e1 += e; e2 += e * e; }
+    e1 /= n; e2 /= n;
+    if (!(e1 > 0 && e2 / (e1 * e1) - 1 <= 0.15)) return r; // the envelope's variance over its mean squared: flat
+    const d = estimateRate({ ...iq, i: I, q: Q }, opts);
+    if (d && (!r || Math.abs(d.rate / r.rate - 2) < 0.02)) return { ...d, dcRemoved: true };
+    return r;
+  }
+  function estimateRate(iq, { minProminence = 10, maxFft = 65536 } = {}) {
     if (iq.i.length < 256) return null; // too short for a spectrum line to mean anything
     // at most the middle 2^17 samples: plenty of symbols for any rate the window can show, and half the time of 2^18 (this runs
     // on the webview's thread)
@@ -234,7 +255,7 @@
     // out (512 baud at +-4.5 kHz measured 32 kHz, against 12.7 kHz for 99 % of its power). The 99 % band runs wide when noise
     // holds much of the box's power, the measured one when the skirts do: the narrower of the two. (#18)
     const width = band ? Math.min(band.width, occupiedWidth(iq)) : (found1 === FILLS || found1 === null) && iq.bandwidth > 0 ? Math.min(iq.bandwidth, occupiedWidth(iq)) : null;
-    const iq2 = upsample2(narrowToSignal(iq, band));
+    const iqN = narrowToSignal(iq, band), iq2 = upsample2(iqN);
     // a symbol rate is at most the signal's width (with room: a measured width runs short at low SNR), and at most the box's
     // (without one given, 80 % of the rate: the window's rate is a little over its box's width). Never the rate itself: the
     // interpolator leaves a trace of a line there.
@@ -267,10 +288,8 @@
     // faint steady lines far above its rate, which can reject the rate's harmonic but not the rate); anything else goes too.
     // Whole multiples do not count: PSK's own transitions, swung the same way round the origin by a carrier offset, put lines
     // in the frequency at the symbol rate and its multiples. A far lower tone is slow wander.
-    let sines = [];
     if (found.length) {
       const tones = modulationTones(iq2, maxHz);
-      sines = tones.sines || [];
       // a whole multiple of the rate, to 0.3 % (the rate itself included: BPSK with a carrier offset has a lone tone there)
       const harmonic = (p, r) => { const k = Math.round(p / r); return k >= 1 && Math.abs(p / r - k) < 0.003 * k; };
       const analog = found.filter((l) => tones.some((p) => p >= l.rate / 8 && p <= 8 * l.rate && !harmonic(p, l.rate)));
@@ -290,9 +309,12 @@
       if (k >= 2 && Math.abs(hi.rate / lo.rate - k) < 0.01 * k) pick = lo;
     }
     const r = plain(pick);
-    // the frequency one sine at half the rate (or at it): a 1010 preamble's, or an FM tone's (tone: its Hz)
-    const sine = sines.find((p) => Math.abs((2 * p) / r.rate - 1) < 0.01 || Math.abs(p / r.rate - 1) < 0.01);
-    if (sine) r.tone = sine;
+    // the frequency mostly one sine at half the rate (or at it): a 1010 preamble's, or an FM tone's (tone: its Hz). The window
+    // cannot tell which: the rate stays, marked. (Random data spreads the frequency's variation over a continuum.) (#17)
+    for (const hz of [r.rate / 2, r.rate]) {
+      const t = sineIn(iqN, hz);
+      if (t) { r.tone = t; break; }
+    }
     // or two tones beating at the rate (pair.hz, from isTone)
     if (pair.hz && Math.abs((pair.hz[1] - pair.hz[0]) / r.rate - 1) < 0.01) r.twoTones = pair.hz; // Hz from the box's centre
     return r;
@@ -410,6 +432,35 @@
     return false;
   }
 
+  /** Whether x's instantaneous frequency is mostly one sine within 1.5 % of hz: its Hz, or null. A hann spectrum of the
+   *  frequency (up to 2^16 points, the window's middle): the line's five bins hold over half its power. */
+  function sineIn(iq, hz) {
+    const n = iq.i.length - 1, N = Math.min(65536, prevPow2(n));
+    if (N < 64 || !(hz > 0)) return null;
+    const o = ((n - N) >> 1) + 1, re = new Float64Array(N), im = new Float64Array(N), w = hann(N);
+    let m = 0;
+    for (let k = 0; k < N; k++) {
+      const a = o + k;
+      re[k] = Math.atan2(iq.q[a] * iq.i[a - 1] - iq.i[a] * iq.q[a - 1], iq.i[a] * iq.i[a - 1] + iq.q[a] * iq.q[a - 1]);
+      m += re[k];
+    }
+    m /= N;
+    for (let k = 0; k < N; k++) re[k] = (re[k] - m) * w[k];
+    fft(re, im);
+    const binHz = iq.rate / N, p = new Float64Array(N / 2);
+    let total = 0;
+    for (let k = 1; k < N / 2; k++) { p[k] = re[k] * re[k] + im[k] * im[k]; total += p[k]; }
+    const lo = Math.max(1, Math.floor((0.985 * hz) / binHz)), hi = Math.min(N / 2 - 1, Math.ceil((1.015 * hz) / binHz));
+    if (lo > hi || !(total > 0)) return null;
+    let k = lo;
+    for (let j = lo; j <= hi; j++) if (p[j] > p[k]) k = j;
+    let line = 0;
+    for (let d = -2; d <= 2; d++) line += p[k + d] || 0;
+    if (line < 0.5 * total) return null;
+    const a = Math.log(p[k - 1] + 1e-300), b = Math.log(p[k] + 1e-300), c = Math.log((p[k + 1] || 0) + 1e-300), den = a - 2 * b + c;
+    return (k + (den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den)) : 0)) * binHz;
+  }
+
   /** How deeply |x|^2 swings at df Hz (searched to a bin either side, binHz), over x's N samples from o: the amplitude of its
    *  line there over its mean. Two equal tones df apart: 1; constant-envelope modulation: near 0. */
   function beatDepth(iq, o, N, df, binHz) {
@@ -447,15 +498,11 @@
     const N = Math.min(16384, prevPow2(n / 4));
     if (N < 256) return [];
     const f = new Float64Array(n);
-    let fSum = 0, fSq = 0;
     for (let j = 0; j < n; j++) {
       let a = 0;
       for (let k = j * D + 1; k <= j * D + D; k++) a += Math.atan2(iq.q[k] * iq.i[k - 1] - iq.i[k] * iq.q[k - 1], iq.i[k] * iq.i[k - 1] + iq.q[k] * iq.q[k - 1]);
       f[j] = a / D;
-      fSum += f[j]; fSq += f[j] * f[j];
     }
-    // the frequency's spread, Hz^2 (f is radians per sample at iq.rate)
-    const fVarHz = Math.max(0, fSq / n - (fSum / n) ** 2) * (iq.rate / (2 * Math.PI)) ** 2;
     const w = hann(N), binHz = rate / N, quarters = [], avg = new Float64Array(N / 2);
     for (let s = 0; s < 4; s++) {
       const o = Math.floor((s * (n - N)) / 3), re = new Float64Array(N), im = new Float64Array(N);
@@ -500,8 +547,7 @@
       const m = Math.round(h.kf / b.kf);
       return m >= 1 && Math.abs(h.kf - m * b.kf) <= 1 + 0.1 * m && (m === 1 || h.share <= (2 / m) * b.share);
     };
-    const tones = [], sines = [];
-    tones.sines = sines;
+    const tones = [];
     for (const l of steady) {
       if (steady.some((b) => b.k < l.k - 1 && Math.round(l.kf / b.kf) >= 2 && isHarmonic(l, b))) continue; // a harmonic
       const family = steady.filter((h) => isHarmonic(h, l)).reduce((a, h) => a + h.share, 0);
@@ -512,14 +558,6 @@
       // a tone holds a real part of the frequency's variation (the 19 kHz pilot of broadcast FM 1-3 %): steady lines far
       // weaker than that are artefacts (a square wave's aliased harmonics, an empty part of the band)
       if (family < 0.5 && l.share >= MIN_TONE_SHARE) tones.push(l.kf * binHz);
-      // a tone that is all the frequency does, swinging it further than its own frequency (modulation index over 1): a test
-      // tone or CTCSS alone, or as well a 1010 preamble filling the window (smoothed, a sine at half the rate, its swing near
-      // the FSK's index: POCSAG's is 7.5). No telling them apart from the window: such sines (tones.sines) do not reject a
-      // rate, they mark it as possibly a tone's (#17)
-      else if (family >= 0.5) {
-        const fHz = l.kf * binHz, peak = Math.sqrt(2 * Math.min(1, family) * fVarHz);
-        if (fHz > 0 && peak / fHz > 1) sines.push(fHz);
-      }
     }
     return tones;
   }

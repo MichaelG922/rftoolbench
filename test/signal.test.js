@@ -562,3 +562,28 @@ test('symbol rate: FSK preambles at any index and FSK at a whole index keep thei
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #17: a receiver's DC spike on a GFSK signal halved its rate (x + d swings in |x|^2 with x's phase) or hid it; and an FM tone
+// in a short window, or the broadcast FM pilot alone (a sine swinging less than its frequency), got a rate with no mark
+test('symbol rate: GFSK under a DC spike keeps its rate; short-window FM tones and a lone FM pilot are marked (#17)', { timeout: 120000 }, () => {
+  const { estimate, fm, fsk, random, P } = SR17;
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'rftb-17c-'));
+  try {
+    const FS = 250e3, N = 250000;
+    for (const g of [1, 3, 10]) {
+      const s = fsk(FS, 9600, 2400, random(), 0.5);
+      const e = estimate(dir, `dc${g}`, FS, N, (k) => { const [a, b] = s(k); return [a + g, b]; }, 30, 20e3);
+      assert.ok(e && Math.abs(e.rate / 9600 - 1) < 0.01, `GFSK 9600 under DC x${g}: ${JSON.stringify(e)}`);
+    }
+    // OOK keeps its own rate (its mean is its carrier, not an offset)
+    const ook = random(), sps = FS / 4800;
+    const o = estimate(dir, 'ook', FS, N, (k) => (ook(Math.floor(k / sps)) ? [1, 0] : [0, 0]), 30, 20e3);
+    assert.ok(o && Math.abs(o.rate / 4800 - 1) < 0.01 && !o.dcRemoved, `OOK: ${JSON.stringify(o)}`);
+    // a 1 kHz FM tone in 16 ms
+    const t = estimate(dir, 'short', FS, 4000, fm(FS, 3000, (x) => Math.sin(P * 1000 * x)), 30, 12.5e3);
+    assert.ok(t === null || Math.abs(t.tone - 1000) < 30, `short FM tone: ${JSON.stringify(t)}`);
+    // the stereo pilot alone, 10 % of 75 kHz deviation
+    const p = estimate(dir, 'pilot', FS, N, fm(FS, 7500, (x) => Math.sin(P * 19e3 * x)), 30, 60e3);
+    assert.ok(p === null || Math.abs(p.tone - 19e3) < 50, `FM pilot: ${JSON.stringify(p)}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

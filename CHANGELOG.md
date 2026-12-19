@@ -3,16 +3,21 @@
 ## Unreleased
 
 ### Fixed
+- **Symbol rate under a DC spike:** GFSK with a receiver's DC offset in the box (as strong as the signal or up to 20 dB
+  stronger) gave half its rate or none: the offset makes |x + d|^2 swing with the signal's phase. When the window has a
+  real mean and, without it, a flat envelope (FSK; not OOK, ASK or AM, whose mean is their own carrier, nor an FM tone's
+  beating sidebands), the rate is also estimated with the mean taken out, and taken when it finds a rate where there was
+  none, or twice the one found (the note says the DC offset was taken out; CLI `dc_removed`). Slow ASK gains its rate in
+  some boxes too; digital rates are otherwise unchanged. (#17)
 - **Symbol rates on FM tones and two-tone tests:** an FM signal whose frequency is a single sine (a 1 kHz test tone, CTCSS
-  alone) gave twice the tone (2000, 200, 500.6 Hz), and an SSB two-tone test its beat note (1200 Hz), with no word of
-  doubt. A window cannot tell these from a 1010 preamble: its frequency is a sine at half the rate too (at any modulation
-  index: POCSAG's swings 17 times its frequency), and a box cutting it to its middle pair of lines leaves two beating
-  tones. So the rate stays, and the estimate mostly says what else it may be: *or an FM tone at 1000 Hz* (when the
-  frequency is one sine swinging further than its own frequency) or *or two tones (700 and 1900 Hz from the box centre)
-  beating* (two narrow lines holding 80 % of the power, whose sum swings in amplitude at their spacing, which FSK at a
-  whole modulation index, also two lines, does not). The CLI reports them as `or_fm_tone_hz` / `or_two_tones_offset_hz`.
-  Not marked: tones swinging less than their own frequency, and windows too short for the frequency's spectrum. Rates are
-  as before. (#17)
+  alone, broadcast FM's stereo pilot alone) gave twice the tone (2000, 200, 500.6 Hz, 38 kHz), and an SSB two-tone test
+  its beat note (1200 Hz), with no word of doubt. A window cannot tell these from a 1010 preamble: its frequency is a sine
+  at half the rate too (at any modulation index: POCSAG's swings 17 times its frequency), and a box cutting it to its
+  middle pair of lines leaves two beating tones. So the rate stays, and the estimate says what else it may be: *or an FM
+  tone at 1000 Hz* (the instantaneous frequency's line at half the rate, or at it, holds over half its variance: in
+  windows of a few milliseconds too) or *or two tones (700 and 1900 Hz from the box centre) beating* (two narrow lines
+  holding 80 % of the power, whose sum swings in amplitude at their spacing, which FSK at a whole modulation index, also
+  two lines, does not). The CLI reports them as `or_fm_tone_hz` / `or_two_tones_offset_hz`. Rates are as before. (#17)
 - **Occupancy against a Flat mask:** noise alone read 8.5 % occupied (a pure-noise recording, at the default margin): the
   line is set against the averaged trace, but rows hold single frames or per-bin peaks. It is now raised to where noise
   reaches in one cell in a thousand for the rows' statistic (given in the caption): about 0.1-0.4 %, in either row mode.
