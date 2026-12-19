@@ -448,7 +448,7 @@ function viewerHtml(uri, csp, nonce) {
       <span class="sep"></span>
       <span class="grp">Mask</span>
       <button id="masklearn" title="Per-frequency peak of the visible waterfall + margin: mark a quiet stretch as the baseline">Learn from view</button>
-      <button id="maskflat" title="Flat at the trace's median level + margin">Flat</button>
+      <button id="maskflat" title="Flat at the trace's median level + margin (a scan raises it to where the noise peaks, so the margin is over those)">Flat</button>
       <label title="Margin above the baseline">+<input id="maskmargin" type="number" step="1" value="6"> dB</label>
       <label title="Drag points; click to add; right- or Alt-click to delete"><input id="maskedit" type="checkbox" disabled> Edit</label>
       <button id="maskclear" disabled>Clear</button>

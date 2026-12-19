@@ -205,6 +205,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
 - **Mask and new energy** (the *Mask* row): spectrum masking and new-energy detection.
   - **Learn from view** sets the mask to the per-frequency peak of the visible waterfall plus the margin. Zoom onto a quiet
     stretch first; everything on screen then becomes the baseline. **Flat** sets a level line at the trace's median plus margin.
+    The trace is an average, and noise in a scan's cells peaks well over its average (each cell's power is exponential:
+    over a million cells, about 11 dB), so a scan raises a flat line by that much, and says so: the margin is over the
+    noise's peaks, as a learned mask's is.
   - The mask is drawn only over its own span. The trace's excess over it is filled red.
   - *Edit*: drag points, click to add one, right- or Alt-click to delete.
   - The mask is saved with the recording's markers and bands.
@@ -212,7 +215,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
     frequency is above the mask: a channel's duty cycle, with its mean over the mask's span.
   - **Find new energy** scans the whole recording over the mask's span:
     - Every sample is used, at the mask's bin width, with each row the per-bin peak of its frames.
-    - Cells above the mask are joined into connected regions, bridging a one-row gap.
+    - Cells above the mask are joined into events when within 3 columns and 10 ms (at least 2 rows, at most 64) of each
+      other: a burst's skirts, a keyed carrier's pulses and a noise-like signal's speckle stay one event. FSK whose tones
+      are far apart, with nothing over the mask between them, gives one event per tone.
     - Every region is listed with start, duration, centre, width, peak and how far it rose over the mask, and boxed in red on
       the waterfall.
     - Clicking a row selects and measures that event and brings it into view.

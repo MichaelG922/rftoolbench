@@ -91,3 +91,90 @@ test('findEvents: minCells drops single-cell specks; nothing above the mask give
   assert.strictEqual(findEvents(data, plan, 0, mask).events.length, 0, 'one cell is below minCells = 2');
   assert.strictEqual(findEvents(data, plan, 0, mask, { minCells: 1 }).events.length, 1);
 });
+
+// #14: a flat line set against the averaged trace flooded the scan with noise peaks
+test('findEvents: a flat (mean-based) mask is raised to where noise peaks in the scan\'s cells', () => {
+  const { noisePeakDb } = require('../src/dsp/mask');
+  const rows = 500, cols = 400, plan = { rows, outCols: cols, binHz: 10, colHz: 10, freqLo: -2000, t0: 0, t1: 1, frames: 1, pool: 1 };
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return (seed + 0.5) / 2 ** 32; };
+  const data = new Float32Array(rows * cols);
+  for (let k = 0; k < data.length; k++) data[k] = -80 + 10 * Math.log10(-Math.log(rnd())); // a bin's power: exponential, mean -80
+  // a burst 15 dB over the noise mean, 20 columns x 50 rows
+  for (let r = 200; r < 250; r++) for (let c = 100; c < 120; c++) data[r * cols + c] = -80 + 15 + 10 * Math.log10(-Math.log(rnd()) + 0.3);
+  const flat = { points: [{ f: -2000, db: -74 }, { f: 2000, db: -74 }], binHz: 10 }; // the mean + 6 dB
+  const plain = findEvents(data, plan, 0, flat);
+  assert.ok(plain.total > 300, `as a peak line, noise floods it: ${plain.total}`);
+  assert.strictEqual(plain.raisedDb, 0);
+  const r = findEvents(data, plan, 0, { ...flat, basis: 'mean' });
+  assert.ok(Math.abs(r.raisedDb - noisePeakDb(rows * cols, 1)) < 1e-12 && r.raisedDb > 10 && r.raisedDb < 12, `${r.raisedDb}`);
+  assert.strictEqual(r.total, 1, `only the burst: ${JSON.stringify(r.events.map((e) => [e.t0, e.f0, e.cells]))}`);
+  assert.deepStrictEqual([r.events[0].t0, r.events[0].f0 >= -1000 && r.events[0].f1 <= -780], [0.4, true]);
+  // more frames or pooled bins per cell: noise peaks higher, the raise with it
+  assert.ok(noisePeakDb(1e6, 64) > noisePeakDb(1e6, 1) + 1);
+});
+
+test('findEvents: cells within 3 columns and 10 ms (2 to 64 rows) join one event', () => {
+  const ev = (cells, rows, t1, cols = 40) => {
+    const plan = { rows, outCols: cols, binHz: 10, colHz: 10, freqLo: -200, t0: 0, t1 };
+    const data = new Float32Array(rows * cols).fill(-100);
+    for (const [r, c] of cells) { data[r * cols + c] = -50; data[r * cols + c + 1] = -50; } // pairs: minCells 2
+    return findEvents(data, plan, 0, { points: [{ f: -200, db: -70 }, { f: 200, db: -70 }], binHz: 10 }).events.length;
+  };
+  // across: 3 columns apart joins (cols 5-6 and 9-10: a gap of 2 empty columns), 4 does not
+  assert.strictEqual(ev([[5, 5], [5, 9]], 100, 0.1), 1);
+  assert.strictEqual(ev([[5, 5], [5, 10]], 100, 0.1), 2);
+  // down, 1 ms rows: 10 rows joins, 11 does not
+  assert.strictEqual(ev([[5, 5], [15, 5]], 1000, 1), 1);
+  assert.strictEqual(ev([[5, 5], [16, 5]], 1000, 1), 2);
+  // 0.5 s rows: 2 rows at least; 0.01 ms rows: 64 at most
+  assert.strictEqual(ev([[5, 5], [7, 5]], 20, 10), 1);
+  assert.strictEqual(ev([[5, 5], [8, 5]], 20, 10), 2);
+  assert.strictEqual(ev([[5, 5], [69, 5]], 4000, 0.04), 1);
+  assert.strictEqual(ev([[5, 5], [70, 5]], 4000, 0.04), 2);
+  // a diagonal chain joins; reach is to each column's latest cell, which keeps the older ones joined
+  assert.strictEqual(ev([[0, 0], [3, 3], [6, 6], [9, 9], [12, 12]], 100, 0.1), 1);
+});
+
+test('Find new energy on the README example: Flat and a learned mask give about one event per signal (#14)', { timeout: 120000 }, () => {
+  const synth = require('../src/synth');
+  const { SampleReader } = require('../src/iq/reader');
+  const { planView, computeRows } = require('../src/dsp/spectrogram');
+  const dir = tmpdir(), base = path.join(dir, 'example');
+  synth.writeRecording(synth.EXAMPLE, base);
+  const d = describe(`${base}.sigmf-meta`), view = workerView(d), reader = new SampleReader(view);
+  try {
+    const fs_ = d.sampleRate, fc = d.centerFreq, dur = d.sampleCount / fs_;
+    const rowsOf = (p) => computeRows(reader, view, p, Array.from({ length: p.rows }, (_, r) => r));
+    const scan = (mask) => { // as session.maskScan
+      const n = Math.max(64, 2 ** Math.round(Math.log2(fs_ / mask.binHz)));
+      const plan = planView(view, { t0: 0, t1: dur, f0: -fs_ / 2, f1: fs_ / 2, rows: Math.min(4000, Math.floor(d.sampleCount / n)), cols: 2048, fftSize: n, window: 'hann', detail: 'full' }, 65536);
+      return findEvents(rowsOf(plan).peak, plan, fc, mask);
+    };
+    // each signal of the recipe -> the events over it
+    const over = (events, s) => events.filter((e) => e.t1 > s.start && e.t0 < s.start + s.duration && e.f1 > fc + s.lo && e.f0 < fc + s.hi);
+    const sig = (type) => {
+      const s = synth.EXAMPLE.signals.find((x) => x.type === type);
+      const half = { tone: 2e3, psk: 35e3, fsk: 20e3, qam: 18e3, ook: 3e3, noise: 21e3 }[type];
+      return type === 'chirp' ? { ...s, lo: -455e3, hi: -345e3 } : { ...s, lo: s.frequency - half, hi: s.frequency + half };
+    };
+    // Flat: the mean spectrum's median + 6 dB
+    const p = planView(view, { t0: 0, t1: dur, f0: -fs_ / 2, f1: fs_ / 2, rows: 400, cols: 1024, fftSize: 1024, window: 'hann', detail: 'full' }, 65536);
+    const { mean } = rowsOf(p), avg = new Float64Array(p.outCols);
+    for (let r = 0; r < p.rows; r++) for (let c = 0; c < p.outCols; c++) avg[c] += 10 ** (mean[r * p.outCols + c] / 10);
+    const level = Array.from(avg, (v) => 10 * Math.log10(v / p.rows)).sort((a, b) => a - b)[p.outCols >> 1] + 6;
+    const flat = scan({ points: [{ f: fc - fs_ / 2, db: level }, { f: fc + fs_ / 2, db: level }], binHz: p.binHz, basis: 'mean' });
+    assert.ok(flat.total <= 15, `Flat: ${flat.total} events`);
+    for (const type of ['tone', 'psk', 'qam', 'ook', 'chirp']) assert.strictEqual(over(flat.events, sig(type)).filter((e) => e.cells > 20).length, 1, `Flat, ${type}`);
+    // learned from a quiet 5-85 ms stretch
+    const q = planView(view, { t0: 0.005, t1: 0.085, f0: -fs_ / 2, f1: fs_ / 2, rows: 600, cols: 1400, fftSize: 'auto', window: 'hann', detail: 'auto' }, 65536);
+    const { peak } = rowsOf(q), top = new Float64Array(q.outCols).fill(-Infinity);
+    for (let r = 0; r < q.rows; r++) for (let c = 0; c < q.outCols; c++) top[c] = Math.max(top[c], peak[r * q.outCols + c]);
+    const points = Array.from(top, (v, c) => ({ f: fc + q.freqLo + (c + 0.5) * q.colHz, db: v + 6 }));
+    const learned = scan({ points, binHz: q.binHz });
+    assert.ok(learned.total <= 12, `learned: ${learned.total} events`);
+    for (const type of ['psk', 'qam', 'ook', 'chirp', 'noise']) assert.strictEqual(over(learned.events, sig(type)).length, 1, `learned, ${type}: ${JSON.stringify(over(learned.events, sig(type)).map((e) => [e.t0, e.f0 - fc, e.cells]))}`);
+    // FSK: its two tones, nothing between them over the mask
+    assert.ok(over(learned.events, sig('fsk')).length <= 2);
+  } finally { reader.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

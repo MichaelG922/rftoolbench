@@ -1445,11 +1445,14 @@
     }
     if (points.length >= 2) setMask({ points, binHz: im.plan.binHz });
   }
+  /** Mask = flat at the trace's median + margin. Set against the averaged trace, so a scan raises it by how far noise peaks over
+   *  its average in the scan's cells (basis 'mean'; see dsp/mask.findEvents): the margin is then over the noise's peaks, as a
+   *  learned mask's is. */
   function flatMask() {
     const p = spec.plan, tr = primaryTrace();
     if (!p || !tr) return;
     const sorted = Float32Array.from(tr).sort(), level = sorted[sorted.length >> 1] + margin();
-    setMask({ points: [{ f: absFreq(view.f0), db: level }, { f: absFreq(view.f1), db: level }], binHz: p.binHz });
+    setMask({ points: [{ f: absFreq(view.f0), db: level }, { f: absFreq(view.f1), db: level }], binHz: p.binHz, basis: 'mean' });
   }
   function startScan() {
     if (!mask) return;
@@ -1466,7 +1469,7 @@
     $('maskscan').textContent = 'Find new energy';
     if (msg.cancelled) { maskInfo('scan cancelled'); return; }
     scan.events = msg.events; scan.selected = -1;
-    maskInfo(`${msg.total} event${msg.total === 1 ? '' : 's'} in ${msg.seconds.toFixed(1)} s (FFT ${msg.plan.fftSize}, ${fmtTime(msg.plan.rowDt)} rows, every sample)`);
+    maskInfo(`${msg.total} event${msg.total === 1 ? '' : 's'} in ${msg.seconds.toFixed(1)} s (FFT ${msg.plan.fftSize}, ${fmtTime(msg.plan.rowDt)} rows, every sample${msg.raisedDb > 0 ? `; flat line raised ${msg.raisedDb.toFixed(1)} dB to the noise's peaks` : ''})`);
     renderEvents(msg);
     dirty.overlay = true;
   }

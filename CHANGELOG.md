@@ -10,6 +10,13 @@
   selection. (#15)
 - **Browser tests:** `tools/devserver.js` spoke of tests in `test/ui/` that did not exist. They do now: the viewer in
   headless Chrome, with no dependencies (skipped when no browser is found). (#16)
+- **Find new energy after *Flat* flooded with noise:** on the README's example recording, 3196 events (11 182 reported
+  in the issue), nearly all single noise cells. A flat line is set against the averaged trace, but each scan cell is a
+  noise peak, which exceeds its average + 6 dB in about 2 % of cells. A scan now raises a flat mask to where noise peaks
+  over the whole scan (about 11 dB for a million cells) and says by how much: 11 events. (#14)
+- **Find new energy split bursts:** cells above the mask within 3 columns and 10 ms of each other are now one event (was:
+  touching, bridging one row). A learned mask on the example: 9 events for its 7 signals (185 before): a keyed carrier,
+  a burst's skirts and a noise burst each come back whole. (#14)
 - **Command line: large renders were slow:** a 4096 × 2048 spectrogram of a 5 s, 2 Msps capture took 11 s; now 3 s. The
   rows of a large box are computed on worker threads (as in the viewer), the level range found without sorting every
   value, and spectrograms written as palette PNGs (about 30 % smaller files). Pixels are unchanged. In-process callers:
