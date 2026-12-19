@@ -1218,8 +1218,8 @@
     td.baud = e.rate; td.baudAuto = true;
     $('tdbaud').value = e.rate.toPrecision(6);
     $('tdbaudnote').textContent = `≈ ${e.rate.toPrecision(5)} Bd from the ${e.kind === 'env' ? 'power envelope' : 'frequency transitions'} (${e.prominence.toFixed(0)} dB line)` +
-      (e.tone ? ` — or an FM tone at ${e.tone.toPrecision(4)} Hz: the frequency is one sine, as a 1010 preamble's is` : '') +
-      (e.twoTones ? ` — or two tones (${e.twoTones.map((f) => f.toFixed(0)).join(' and ')} Hz) beating: a two-tone test, or a 1010 preamble cut to two lines` : '');
+      (e.tone ? ` — or an FM tone at ${e.tone < 100 ? e.tone.toPrecision(3) : e.tone.toFixed(0)} Hz: the frequency is one sine, as a 1010 preamble's is` : '') +
+      (e.twoTones ? ` — or two tones (${e.twoTones.map((f) => f.toFixed(0)).join(' and ')} Hz from the box centre) beating: a two-tone test, or a 1010 preamble cut to two lines` : '');
     alignSymbols(e.kind === 'fsk' ? 'freq' : 'amp');
     $('tdgrid').checked = true; // drawn only once zoomed in far enough to see the symbols
   }

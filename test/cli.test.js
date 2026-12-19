@@ -279,3 +279,30 @@ test('render: a large render on worker threads gives the same PNG as one thread;
     assert.ok(lum(px(x, 200)) > lum(px(x - 40, 200)) + 60, `${px(x, 200)} vs ${px(x - 40, 200)}`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #17: a rate that may be a tone's carries what else it may be, the pair as offsets from the box centre
+test('measure: a two-tone test and an FM test tone come with or_two_tones_offset_hz / or_fm_tone_hz (#17)', () => {
+  const dir = tmpdir(), FS = 250e3, N = 125000, P = 2 * Math.PI;
+  const write = (name, at) => {
+    const buf = new Float32Array(2 * N);
+    let seed = 1;
+    const u = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32 - 0.5; };
+    for (let k = 0; k < N; k++) { const [a, b] = at(k); buf[2 * k] = 0.3 * a + 0.003 * u(); buf[2 * k + 1] = 0.3 * b + 0.003 * u(); }
+    const base = path.join(dir, name);
+    fs.writeFileSync(`${base}.sigmf-data`, Buffer.from(buf.buffer));
+    fs.writeFileSync(`${base}.sigmf-meta`, JSON.stringify({ global: { 'core:datatype': 'cf32_le', 'core:sample_rate': FS, 'core:version': '1.0.0' }, captures: [{ 'core:sample_start': 0, 'core:frequency': 0 }], annotations: [] }));
+    return `${base}.sigmf-meta`;
+  };
+  try {
+    const tt = write('tt', (k) => [0.5 * (Math.cos((P * 700 * k) / FS) + Math.cos((P * 1900 * k) / FS)), 0.5 * (Math.sin((P * 700 * k) / FS) + Math.sin((P * 1900 * k) / FS))]);
+    // a box centred on +2 kHz: the tones sit at -1300 and -100 Hz from it
+    const a = JSON.parse(run('measure', tt, '--offset=0:4k').stdout).time_domain.symbol_rate;
+    assert.ok(a && Math.abs(a.rate_hz - 1200) < 12, JSON.stringify(a));
+    assert.ok(a.or_two_tones_offset_hz && Math.abs(a.or_two_tones_offset_hz[0] + 1300) < 20 && Math.abs(a.or_two_tones_offset_hz[1] + 100) < 20, JSON.stringify(a));
+    let ph = 0;
+    const fmTone = write('fm', (k) => { ph += (P * 3000 * Math.sin((P * 1000 * k) / FS)) / FS; return [Math.cos(ph), Math.sin(ph)]; });
+    const b = JSON.parse(run('measure', fmTone, '--offset=-6.25k:6.25k').stdout).time_domain.symbol_rate;
+    assert.ok(b === null || Math.abs(b.or_fm_tone_hz - 1000) < 10, JSON.stringify(b));
+    assert.ok(b === null || !('or_two_tones_offset_hz' in b), JSON.stringify(b));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -294,7 +294,7 @@
     const sine = sines.find((p) => Math.abs((2 * p) / r.rate - 1) < 0.01 || Math.abs(p / r.rate - 1) < 0.01);
     if (sine) r.tone = sine;
     // or two tones beating at the rate (pair.hz, from isTone)
-    if (pair.hz && Math.abs((pair.hz[1] - pair.hz[0]) / r.rate - 1) < 0.01) r.twoTones = pair.hz;
+    if (pair.hz && Math.abs((pair.hz[1] - pair.hz[0]) / r.rate - 1) < 0.01) r.twoTones = pair.hz; // Hz from the box's centre
     return r;
   }
 

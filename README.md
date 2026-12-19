@@ -111,15 +111,15 @@ number of samples opens with a note suggesting the datatype may be wrong.
     (unwrapped) against time. Wheel zooms, double-click shows the whole window, and samples are marked once you are zoomed in
     far enough to see them. FSK shows its tones in *Frequency*; OOK / ASK its keying in *Amplitude*.
   - **Symbol rate:** opening the window estimates it from the strongest spectral line of the power envelope |x|² (filtered
-    PSK, QAM, ASK) or of the frequency transitions |Δf| (FSK). A signal filling under half the box (and holding most of
-    what is in it) is first filtered to its own band. No rate much wider than that band (1.5×), nor wider than the box, is
-    taken, and an unmodulated carrier has none, so the box can be loose. A very wide box around a slow signal (a thousand
-    times its rate) can still give a wrong, low rate: draw the box closer. Analog modulation (FM
-    voice or broadcast, AM) mostly gives none, but some still gives a rate: FM voice, a quiet broadcast FM station's stereo
-    pilot. A rate that may be an FM tone's (twice it: the frequency is one sine, as a 1010 preamble's is) or two tones'
-    beat (an SSB two-tone test; a preamble cut to two lines) says so in the note. Or type it, or drag across N symbols on
-    the middle plot (N in *drag =*). *Grid* draws the symbol boundaries over the plot, aligned by maximum-energy timing; a click aligns them by
-    hand.
+    PSK, QAM, ASK) or of the frequency transitions |Δf| (FSK). A signal filling under half the box (and holding most of what
+    is in it) is first filtered to its own band. No rate much wider than that band (1.5×), nor wider than the box, is taken,
+    and an unmodulated carrier has none, so the box can be loose. A very wide box around a slow signal (a thousand times its
+    rate) can still give a wrong, low rate: draw the box closer. Analog modulation (FM voice or broadcast, AM) mostly gives
+    none, but some still gives a rate: FM voice, a quiet broadcast FM station's stereo pilot. A rate that may be an FM
+    tone's (the frequency is one sine, at half the rate or at it, swinging further than its own frequency, as a 1010
+    preamble's does) or two tones' beat (an SSB two-tone test; a preamble cut to two lines) mostly says so in the note. Or
+    type it, or drag across N symbols on the middle plot (N in *drag =*). *Grid* draws the symbol boundaries over the plot,
+    aligned by maximum-energy timing; a click aligns them by hand.
   - **Right:** one of
     - **Constellation:** the raw I/Q density.
     - **Eye diagram:** the middle plot's series (I for I/Q and phase) folded two symbols wide at the symbol rate, the
