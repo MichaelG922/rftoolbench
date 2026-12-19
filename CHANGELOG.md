@@ -5,23 +5,25 @@
 ### Fixed
 - **Broadcast FM's stereo pilot as a symbol rate:** on a real broadcast FM capture, 6 of 14 boxes still giving a rate gave
   the 19 kHz pilot (18999.5 Hz): its tone in the frequency sits at the rate, which the analog check lets by for BPSK's own
-  tone there. A pilot tone (within 0.15 % of 19 kHz, held to +-2 Hz by the standard) in the frequency now means a
-  broadcast station: no rate. A box on the station's sidebands without its carrier sees the pilot only as the spacing of
-  their lines: a rate of 19 or 38 kHz there is marked *or broadcast FM's 19 kHz stereo pilot* (CLI `or_fm_stereo_pilot`).
-  No symbol rate in use is that close (19.2 kBd is 1 % away). The real capture now gives a rate in 7 of 462 boxes, 4 of
-  them marked. (#17)
-- **Symbol rate under a DC spike:** GFSK with a receiver's DC offset in the box (as strong as the signal or up to 20 dB
-  stronger) gave half its rate or none: the offset makes |x + d|^2 swing with the signal's phase. When the window has a
-  real mean and, without it, a flat envelope (FSK; not OOK, ASK or AM, whose mean is their own carrier, nor an FM tone's
-  beating sidebands), the rate is also estimated with the mean taken out, and taken when it finds a rate where there was
-  none, or twice the one found (the note says the DC offset was taken out; CLI `dc_removed`). Slow ASK gains its rate in
-  some boxes too; digital rates are otherwise unchanged. (#17)
+  tone there. A pilot tone standing alone (within 0.15 % of 19 kHz, held to +-2 Hz by the standard; not one of the tones
+  PSK with a carrier offset puts at its rate's multiples, as 1000 Bd's 19th) in the frequency now means a broadcast
+  station: no rate. A box on the station's sidebands without its carrier sees the pilot only as the spacing of their
+  lines: a rate within 0.15 % of 19 or 38 kHz there is marked *or broadcast FM's 19 kHz stereo pilot* (CLI
+  `or_fm_stereo_pilot`); no common symbol rate is that close (19.2 kBd is 1 % away). The real capture now gives a rate in
+  7 of 462 boxes, 4 of them marked. (#17)
+- **Half the symbol rate under a DC spike:** GFSK (h near 0.5) with a receiver's DC offset in the box, as strong as the
+  signal or a few times stronger, gave half its rate: the offset makes |x + d|^2 swing with the signal's phase. When the
+  window has a real mean and, without it, a flat envelope, the rate is estimated again with the mean taken out, and taken
+  when that finds twice the rate (the note says the DC offset was taken out; CLI `dc_removed`). Never from nothing: FM
+  voice under an offset passes the flat-envelope test too and then finds lines, so a stronger offset that hides the rate
+  still gives none. Balanced on-off keying less its mean is BPSK at the same rate, so its rate is corrected too where half
+  was found (a 1010 keying, Morse at its unit rate). Whole-index FSK under DC is not fixed. (#17)
 - **Symbol rates on FM tones and two-tone tests:** an FM signal whose frequency is a single sine (a 1 kHz test tone, CTCSS
   alone, broadcast FM's stereo pilot alone) gave twice the tone (2000, 200, 500.6 Hz, 38 kHz), and an SSB two-tone test
   its beat note (1200 Hz), with no word of doubt. A window cannot tell these from a 1010 preamble: its frequency is a sine
   at half the rate too (at any modulation index: POCSAG's swings 17 times its frequency), and a box cutting it to its
   middle pair of lines leaves two beating tones. So the rate stays, and the estimate says what else it may be: *or an FM
-  tone at 1000 Hz* (the instantaneous frequency's line at half the rate, or at it, holds over half its variance: in
+  tone at 1000 Hz* (the instantaneous frequency's line at half the rate, or at it, holds over 70 % of its variance: in
   windows of a few milliseconds too) or *or two tones (700 and 1900 Hz from the box centre) beating* (two narrow lines
   holding 80 % of the power, whose sum swings in amplitude at their spacing, which FSK at a whole modulation index, also
   two lines, does not). The CLI reports them as `or_fm_tone_hz` / `or_two_tones_offset_hz`. Rates are as before. (#17)

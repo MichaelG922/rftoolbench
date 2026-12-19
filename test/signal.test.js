@@ -570,7 +570,9 @@ test('symbol rate: GFSK under a DC spike keeps its rate; short-window FM tones a
   const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'rftb-17c-'));
   try {
     const FS = 250e3, N = 250000;
-    for (const g of [1, 3, 10]) {
+    // (an offset as strong as the signal or a few times stronger halves the rate found; a stronger one hides it, and a second
+    // look without it is not taken from nothing: FM voice under an offset then finds lines)
+    for (const g of [1, 3]) {
       const s = fsk(FS, 9600, 2400, random(), 0.5);
       const e = estimate(dir, `dc${g}`, FS, N, (k) => { const [a, b] = s(k); return [a + g, b]; }, 30, 20e3);
       assert.ok(e && Math.abs(e.rate / 9600 - 1) < 0.01, `GFSK 9600 under DC x${g}: ${JSON.stringify(e)}`);
@@ -602,6 +604,13 @@ test('symbol rate: broadcast FM\'s stereo pilot gives no rate, or one marked as 
       const e = estimate(dir, name, FS, N, wfm(), 30, box);
       assert.ok(e === null || e.pilot || e.tone, `${name}: ${JSON.stringify(e)}`);
       if (e) assert.ok(!(Math.abs(e.rate / 19e3 - 1) < 0.0015 || Math.abs(e.rate / 38e3 - 1) < 0.0015) || e.pilot, `${name}: ${JSON.stringify(e)}`);
+    }
+    // PSK with a carrier offset puts tones at its rate's multiples: 1000 Bd's 19th sits at 19 kHz, and is no pilot
+    for (const [M, off, box] of [[2, 70, 20e3], [2, 70, 50e3], [2, 400, 20e3], [2, 400, 25e3], [2, 400, 50e3], [4, 400, 25e3], [4, 400, 50e3]]) {
+      const sps = FS / 1000, sym = SR17.random(), sym2 = SR17.random();
+      const at = (k) => { const j = Math.floor(k / sps), ph = (P * off * k) / FS + (P * (M === 4 ? 2 * sym(j) + sym2(j) : sym(j))) / M + P / 8; return [Math.cos(ph), Math.sin(ph)]; };
+      const e = estimate(dir, `psk${M}-${box}`, FS, 250000, at, 30, box);
+      assert.ok(e && Math.abs(e.rate / 1000 - 1) < 0.005, `${M}PSK 1000 Bd, offset ${off} Hz, box ${box}: ${JSON.stringify(e)}`);
     }
     // a 19.2 kBd signal (1 % away) is not taken for it
     const g = estimate(dir, 'gfsk19k2', FS, 200000, SR17.fsk(FS, 19200, 9600, SR17.random(), 0.5), 30, 60e3);

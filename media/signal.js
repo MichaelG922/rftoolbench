@@ -216,10 +216,12 @@
     const r = estimateRate(iq, opts);
     // A DC offset (a receiver's spike at the box's centre) added to a constant-envelope signal (FSK, GFSK) halves the rate
     // found or hides it: x + d has |x + d|^2 swinging with x's phase. Without it (x less the window's mean) the envelope is
-    // flat again; OOK / ASK / AM lose their own carrier that way and do not (nor do an FM tone's sidebands, which beat).
-    // Taken only when it finds what x did not: a rate where x had none, or twice x's. (#17)
+    // flat again (balanced OOK / ASK less its mean is BPSK, flat too, with the same rate; AM voice is not, nor are an FM
+    // tone's sidebands, which beat).
+    // Taken only when it finds twice x's rate: not where x had none (any FM under an offset passes the flat-envelope test, and
+    // FM voice or AFSK then finds lines; a stronger offset hides FSK's rate for good). (#17)
     const n = iq.i.length;
-    if (n < 256 || (r && r.twoTones)) return r;
+    if (n < 256 || !r || r.twoTones) return r;
     let mi = 0, mq = 0, pw = 0;
     for (let k = 0; k < n; k++) { mi += iq.i[k]; mq += iq.q[k]; pw += iq.i[k] * iq.i[k] + iq.q[k] * iq.q[k]; }
     mi /= n; mq /= n; pw /= n;
@@ -230,7 +232,7 @@
     e1 /= n; e2 /= n;
     if (!(e1 > 0 && e2 / (e1 * e1) - 1 <= 0.15)) return r; // the envelope's variance over its mean squared: flat
     const d = estimateRate({ ...iq, i: I, q: Q }, opts);
-    if (d && (!r || Math.abs(d.rate / r.rate - 2) < 0.02)) return { ...d, dcRemoved: true };
+    if (d && r && Math.abs(d.rate / r.rate - 2) < 0.02) return { ...d, dcRemoved: true };
     return r;
   }
   function estimateRate(iq, { minProminence = 10, maxFft = 65536 } = {}) {
@@ -297,7 +299,8 @@
       // broadcast FM's stereo pilot (19 kHz, held to +-2 Hz) in the frequency: a broadcast FM station, whose lines are none of
       // them a symbol rate (the pilot's own, at the rate or half of it, escapes the rule above: a tone at the rate would be
       // BPSK's). A digital signal puts a tone there only at 19 or 38 kBd, rates not in use (19.2 kBd is 1 % away). (#17)
-      if (tones.some(isPilot)) return null;
+      // (A pilot standing alone: PSK's tones at its rate's multiples land near 19 kHz too, 1000 Bd's 19th.)
+      if (tones.some((p) => isPilot(p) && !found.some((l) => Math.round(p / l.rate) >= 2 && harmonic(p, l.rate)))) return null;
       const analog = found.filter((l) => tones.some((p) => p >= l.rate / 8 && p <= 8 * l.rate && !harmonic(p, l.rate)));
       // what stays must be the rate under each line that went (a multiple of it): else the signal is analog throughout
       for (const l of analog) found.splice(found.indexOf(l), 1);
@@ -441,8 +444,9 @@
     return false;
   }
 
-  /** Whether x's instantaneous frequency is mostly one sine within 1.5 % of hz: its Hz, or null. A hann spectrum of the
-   *  frequency (up to 2^16 points, the window's middle): the line's five bins hold over half its power. */
+  /** Whether x's instantaneous frequency is mostly one sine within 1 % of hz: its Hz, or null. A hann spectrum of the
+   *  frequency (up to 2^16 points, the window's middle): the line's five bins hold over 70 % of its power (random data in a
+   *  window of 30 symbols can put half there by chance). */
   function sineIn(iq, hz) {
     const n = iq.i.length - 1, N = Math.min(65536, prevPow2(n));
     if (N < 64 || !(hz > 0)) return null;
@@ -459,13 +463,13 @@
     const binHz = iq.rate / N, p = new Float64Array(N / 2);
     let total = 0;
     for (let k = 1; k < N / 2; k++) { p[k] = re[k] * re[k] + im[k] * im[k]; total += p[k]; }
-    const lo = Math.max(1, Math.floor((0.985 * hz) / binHz)), hi = Math.min(N / 2 - 1, Math.ceil((1.015 * hz) / binHz));
+    const lo = Math.max(1, Math.floor((0.99 * hz) / binHz)), hi = Math.min(N / 2 - 1, Math.ceil((1.01 * hz) / binHz));
     if (lo > hi || !(total > 0)) return null;
     let k = lo;
     for (let j = lo; j <= hi; j++) if (p[j] > p[k]) k = j;
     let line = 0;
     for (let d = -2; d <= 2; d++) line += p[k + d] || 0;
-    if (line < 0.5 * total) return null;
+    if (line < 0.7 * total) return null;
     const a = Math.log(p[k - 1] + 1e-300), b = Math.log(p[k] + 1e-300), c = Math.log((p[k + 1] || 0) + 1e-300), den = a - 2 * b + c;
     return (k + (den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / den)) : 0)) * binHz;
   }
