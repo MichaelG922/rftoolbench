@@ -649,9 +649,9 @@ shown. Treat it as a hint, not as an identification.
 - **Voice gives a rate now and then.** FM voice can make a line in its envelope or frequency transitions, and so can AM
   voice or voice with a CTCSS tone, more often in wide boxes and at high SNR. You then get a confident-looking rate of a few
   hundred hertz to a few kilohertz with no caveat in the note. On a real broadcast FM capture, 7 of 462 test boxes still
-  give a rate: 4 of them are marked as possibly the stereo pilot, and 3 are not marked (88 Hz in one box beside the station, and two
-  0.1-0.2 s windows near 19 kHz but outside the pilot's tolerance). On the 48 kHz audio extracted from it, 1 of 72 boxes
-  gives a rate (174 Hz). Listen to the signal (*Listen*) or look at *Frequency* in Time / IQ before trusting a rate on
+  give a rate: 4 of them are marked as possibly the stereo pilot, and 3 are not marked (88 Hz in one box beside the station,
+  and two 0.1-0.2 s windows near 19 kHz but outside the pilot's tolerance). On the 48 kHz audio extracted from it, 1 of 72
+  boxes gives a rate (174 Hz). Listen to the signal (*Listen*) or look at *Frequency* in Time / IQ before trusting a rate on
   something that may be analog.
 - **Some rates are ambiguous by nature.** A 1010 preamble looks the same as an FM tone at half its rate, and cut down by a
   box it looks the same as two beating tones. The rate is kept and the note adds what else it may be (*or an FM tone*, *or
