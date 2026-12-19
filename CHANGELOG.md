@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Fixed
+- **Text over text in the viewer:** candidates that start at the same corner (nested detector output) drew their labels on
+  top of each other, and over SigMF annotation labels; the occupancy caption sat on the band bars. Labels on the waterfall
+  now take the first free line in their box (left out when none is free; the selected box's always shows), and the
+  spectrum's captions stack below the band bars. The selection panel moves to another corner when it would hide the
+  selection. (#15)
+- **Browser tests:** `tools/devserver.js` spoke of tests in `test/ui/` that did not exist. They do now: the viewer in
+  headless Chrome, with no dependencies (skipped when no browser is found). (#16)
 - **Command line: large renders were slow:** a 4096 × 2048 spectrogram of a 5 s, 2 Msps capture took 11 s; now 3 s. The
   rows of a large box are computed on worker threads (as in the viewer), the level range found without sorting every
   value, and spectrograms written as palette PNGs (about 30 % smaller files). Pixels are unchanged. In-process callers:

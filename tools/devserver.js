@@ -1,6 +1,6 @@
 'use strict';
 // Runs the IQ viewer webview in an ordinary browser, outside VS Code, against a recording -- for developing the UI and for the
-// browser tests (test/ui/). The page gets a stand-in acquireVsCodeApi(): webview -> host messages are POSTed, host -> webview
+// browser tests (test/ui/, headless Chrome). The page gets a stand-in acquireVsCodeApi(): webview -> host messages are POSTed, host -> webview
 // messages arrive over Server-Sent Events, typed arrays base64-encoded.
 //
 //   node tools/devserver.js <recording> [--port 8765] [--sample-rate 2.4M --center 100M --datatype ci16_le] [--candidates run/candidates.json]

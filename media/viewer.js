@@ -333,10 +333,34 @@
   }
 
   // ---------- overlay: playhead, selection, annotations, crosshair ----------
+  // the overlay's labels this frame, so none is drawn over another (#15): each takes the first free line at or below where it
+  // belongs, within its box; with none free it is left out (hover or select the box to read it). The band bars' lanes are taken.
+  let labelsPlaced = [];
+  /** Text with its top-left at (x, y), or on a free line below it down to yMax. force: drawn even with no free line (on a
+   *  backing, over whatever is there): the selected box's. -> whether drawn. */
+  function placeLabel(c, text, x, y, yMax, dpr, force = false) {
+    const tw = c.measureText(text).width, lh = 13 * dpr;
+    const free = (y0) => !labelsPlaced.some((r) => x < r.x1 && x + tw > r.x0 && y0 < r.y1 && y0 + lh > r.y0);
+    let at = y;
+    while (!free(at) && at + 2 * lh <= Math.max(yMax, y + lh)) at += lh;
+    if (!free(at)) {
+      if (!force) return false;
+      at = y;
+      const fill = c.fillStyle;
+      c.fillStyle = 'rgba(0, 0, 0, 0.75)'; c.fillRect(x - dpr, at - dpr, tw + 2 * dpr, lh);
+      c.fillStyle = fill;
+    }
+    c.textBaseline = 'top';
+    c.fillText(text, x, at);
+    labelsPlaced.push({ x0: x, x1: x + tw, y0: at, y1: at + lh });
+    return true;
+  }
+
   function drawOverlay() {
     const c = ctx.overlay, w = canvases.overlay.width, h = canvases.overlay.height, dpr = window.devicePixelRatio || 1;
     c.clearRect(0, 0, w, h);
     if (!view) return;
+    { const lay = bandLayout(w, dpr); labelsPlaced = lay.items.map((v) => ({ x0: v.x0, x1: v.x1, y0: v.y, y1: v.y + lay.barH })); }
     c.font = `${11 * dpr}px ${fontFamily()}`;
     if (ui.annotations && info.annotations.length) {
       c.lineWidth = dpr;
@@ -348,11 +372,12 @@
         if (x1 < 0 || x0 > w || y1 < 0 || y0 > h) continue;
         c.strokeStyle = 'rgba(120, 220, 255, 0.85)';
         c.strokeRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
-        if (a.label) { c.fillStyle = 'rgba(120, 220, 255, 0.95)'; c.fillText(a.label, Math.max(2, x0 + 3 * dpr), Math.max(12 * dpr, y0 + 12 * dpr)); }
+        if (a.label) { c.fillStyle = 'rgba(120, 220, 255, 0.95)'; placeLabel(c, a.label, Math.max(2, x0 + 3 * dpr), Math.max(0, y0) + 2 * dpr, Math.min(h, y1), dpr); }
       }
     }
     if (sel) {
       const x0 = fToX(sel.f0, w), x1 = fToX(sel.f1, w), y0 = tToY(sel.t0, h), y1 = tToY(sel.t1, h);
+      placeSelPanel({ x0: x0 / dpr, x1: x1 / dpr, y0: y0 / dpr, y1: y1 / dpr });
       c.fillStyle = 'rgba(255, 209, 102, 0.12)';
       c.fillRect(x0, y0, x1 - x0, y1 - y0);
       c.strokeStyle = '#ffd166';
@@ -433,7 +458,16 @@
     }
     c.strokeStyle = 'rgba(120, 255, 140, 0.9)'; c.lineWidth = 1.5 * dpr; c.setLineDash([6 * dpr, 3 * dpr]); c.stroke(); c.setLineDash([]);
     c.fillStyle = 'rgba(120, 255, 140, 0.9)'; c.font = `${10 * dpr}px ${fontFamily()}`;
-    c.fillText(`${fo.name} (0 dB = top)`, 6 * dpr, 12 * dpr);
+    caption(c, `${fo.name} (0 dB = top)`, 'left', dpr);
+  }
+
+  // the spectrum's captions stack down each top corner, under the band bars (#15)
+  let captionY = { left: 0, right: 0 };
+  function caption(c, text, side, dpr) {
+    c.textBaseline = 'top'; c.textAlign = side;
+    c.fillText(text, side === 'left' ? 6 * dpr : c.canvas.width - 6 * dpr, captionY[side]);
+    captionY[side] += 13 * dpr;
+    c.textBaseline = 'alphabetic'; c.textAlign = 'left';
   }
 
   function drawSpectrum() {
@@ -441,6 +475,7 @@
     c.fillStyle = PLOT_BG;
     c.fillRect(0, 0, w, h);
     if (!view || ui.dbMin === null) return;
+    { const top = bandLayout(w, dpr).bottom + 3 * dpr; captionY = { left: top, right: top }; }
     const [lo, hi] = specRange(), yOf = (db) => h - ((db - lo) / (hi - lo)) * h;
     c.strokeStyle = 'rgba(255, 255, 255, 0.07)';
     c.lineWidth = 1;
@@ -518,8 +553,8 @@
       const binDb = compareTrace && compareTrace.data ? 10 * Math.log10(p.binHz / compareTrace.binHz) : 0;
       const label = `${diffMode() && !reference ? 'live − ' : ''}${compared.name}${compareTrace && compareTrace.why ? `: ${compareTrace.why}` : ''}`
         + (Math.abs(binDb) >= 1 ? ` (bins ${fmtHz(compareTrace.binHz)} vs ${fmtHz(p.binHz)}: its noise ${binDb > 0 ? `${binDb.toFixed(1)} dB lower` : `${(-binDb).toFixed(1)} dB higher`})` : '');
-      c.font = `${10 * dpr}px ${fontFamily()}`; c.fillStyle = 'rgba(255, 121, 198, 0.95)'; c.textAlign = 'right';
-      c.fillText(label, w - 6 * dpr, 12 * dpr); c.textAlign = 'left';
+      c.font = `${10 * dpr}px ${fontFamily()}`; c.fillStyle = 'rgba(255, 121, 198, 0.95)';
+      caption(c, label, 'right', dpr);
     }
     if (ui.occupancy && mask && !diffMode()) drawOccupancy(c, w, h, dpr);
     c.font = `${10 * dpr}px ${fontFamily()}`;
@@ -620,10 +655,11 @@
     }
     c.strokeStyle = '#3ddc84'; c.lineWidth = 1.25 * dpr; c.stroke();
     c.fillStyle = '#3ddc84'; c.font = `${10 * dpr}px ${fontFamily()}`; c.textBaseline = 'top';
+    caption(c, `Occupancy above the mask${cnt ? ` · mean ${(100 * sum / cnt).toFixed(1)} % over its span` : ''}`, 'left', dpr);
+    c.textBaseline = 'top'; c.textAlign = 'right';
+    // (100 % under any caption on the right)
+    for (const v of [0, 0.5, 1]) c.fillText(`${v * 100}%`, w - 6 * dpr, v === 1 ? Math.max(yOf(1), captionY.right) : yOf(v) - 11 * dpr);
     c.textAlign = 'left';
-    c.fillText(`Occupancy above the mask${cnt ? ` · mean ${(100 * sum / cnt).toFixed(1)} % over its span` : ''}`, 6 * dpr, 4 * dpr);
-    c.textAlign = 'right';
-    for (const v of [0, 0.5, 1]) c.fillText(`${v * 100}%`, w - 6 * dpr, yOf(v) - (v === 1 ? 0 : 11 * dpr));
   }
 
   /** The mask line over its own span (the only part a scan tests), the trace's excess over it filled red, and (editing) its points
@@ -842,6 +878,38 @@
     dirty.overlay = dirty.spec = true;
   }
 
+  /** The selection panel in the waterfall corner where it hides least of the selection `box` (CSS pixels of the waterfall)
+   *  and none of the other panels shown there (#15): bottom right, else bottom left, top right (under the overview), top left. */
+  function placeSelPanel(box) {
+    const panel = $('selpanel');
+    if (panel.hidden) return;
+    const W = canvases.overlay.clientWidth, H = canvases.overlay.clientHeight, pw = panel.offsetWidth, ph = panel.offsetHeight;
+    if (!W || !H || !pw) return;
+    const shown = (id) => { const e = $(id); return e && !e.hidden && e.offsetWidth ? { x0: e.offsetLeft, x1: e.offsetLeft + e.offsetWidth, y0: e.offsetTop, y1: e.offsetTop + e.offsetHeight } : null; };
+    const others = ['minimap', 'eventpanel', 'candpanel'].map(shown).filter(Boolean);
+    const miniBottom = shown('minimap') ? shown('minimap').y1 + 8 : 10;
+    const spots = [
+      { right: 10, bottom: 10, x0: W - 10 - pw, y0: H - 10 - ph },
+      { left: 10, bottom: 10, x0: 10, y0: H - 10 - ph },
+      { right: 10, top: miniBottom, x0: W - 10 - pw, y0: miniBottom },
+      { left: 10, top: 10, x0: 10, y0: 10 },
+    ];
+    const cover = (s, r) => Math.max(0, Math.min(s.x0 + pw, r.x1) - Math.max(s.x0, r.x0)) * Math.max(0, Math.min(s.y0 + ph, r.y1) - Math.max(s.y0, r.y0));
+    const fits = (s) => s.y0 >= 0 && s.y0 + ph <= H;
+    let best = spots[0], bestCost = Infinity;
+    for (const sp of spots) {
+      if (!fits(sp)) continue;
+      const cost = cover(sp, box) + 4 * others.reduce((a, r) => a + cover(sp, r), 0);
+      if (cost < bestCost - 1) { best = sp; bestCost = cost; }
+      if (cost === 0) break;
+    }
+    const css = (v) => (v === undefined ? 'auto' : `${v}px`);
+    if (panel.dataset.spot !== `${best.left}/${best.right}/${best.top}/${best.bottom}`) {
+      panel.dataset.spot = `${best.left}/${best.right}/${best.top}/${best.bottom}`;
+      Object.assign(panel.style, { left: css(best.left), right: css(best.right), top: css(best.top), bottom: css(best.bottom) });
+    }
+  }
+
   function candidate() {
     // a selection made by picking a candidate box keeps its id and label
     const k = cands.selected, same = k && Math.abs(k.t0 - sel.t0) < 1e-6 && Math.abs(k.t1 - sel.t1) < 1e-6 && Math.abs(relFreq(k.f0) - sel.f0) < 1 && Math.abs(relFreq(k.f1) - sel.f1) < 1;
@@ -988,16 +1056,26 @@
     }
   }
 
-  /** Band bars (labelled magenta bars) across the top of a plot, overlapping bands in separate lanes. -> hit boxes. */
-  function drawBandBars(c, w, dpr, cssScale) {
-    const hits = [], lanes = [], barH = 15 * dpr;
+  /** Where the band bars go across the top of a plot w wide: overlapping bands in separate lanes.
+   *  -> {items: [{b, x0, x1, y}] (clipped to the plot), barH, bottom (the y under the last lane; 0 for none)}. */
+  function bandLayout(w, dpr) {
+    const lanes = [], barH = 15 * dpr, items = [];
     const bands = allBands().map((b) => ({ b, x0: fToX(relFreq(b.f0), w), x1: fToX(relFreq(b.f1), w) })).filter((v) => v.x1 > 0 && v.x0 < w).sort((a, b) => a.x0 - b.x0);
-    c.font = `${10 * dpr}px ${fontFamily()}`; c.textAlign = 'center'; c.textBaseline = 'middle';
     for (const v of bands) {
       let lane = lanes.findIndex((end) => end < v.x0);
       if (lane < 0) { lane = lanes.length; lanes.push(0); }
       lanes[lane] = v.x1 + 2 * dpr;
-      const y = 2 * dpr + lane * (barH + 2 * dpr), x0 = Math.max(0, v.x0), x1 = Math.min(w, v.x1);
+      items.push({ b: v.b, x0: Math.max(0, v.x0), x1: Math.min(w, v.x1), y: 2 * dpr + lane * (barH + 2 * dpr) });
+    }
+    return { items, barH, bottom: lanes.length ? 2 * dpr + lanes.length * (barH + 2 * dpr) : 0 };
+  }
+
+  /** Band bars (labelled magenta bars) across the top of a plot. -> hit boxes. */
+  function drawBandBars(c, w, dpr, cssScale) {
+    const hits = [], { items, barH } = bandLayout(w, dpr);
+    c.font = `${10 * dpr}px ${fontFamily()}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    for (const v of items) {
+      const { y, x0, x1 } = v;
       c.fillStyle = v.b.user ? 'rgba(194, 60, 194, 0.9)' : 'rgba(150, 70, 200, 0.85)';
       c.fillRect(x0, y, Math.max(2 * dpr, x1 - x0), barH);
       const label = `${v.b.label || 'band'}  ${fmtHz(v.b.f1 - v.b.f0)}`;
@@ -1503,7 +1581,10 @@
     if (!cands.show || !cands.items.length) return;
     c.lineWidth = 1.25 * dpr;
     c.textBaseline = 'top'; c.textAlign = 'left';
-    for (let n = 0; n < cands.items.length; n++) {
+    // the selected box first: its label gets its own spot
+    const sel0 = cands.items.indexOf(cands.selected), order = cands.items.map((_, n) => n);
+    if (sel0 > 0) { order.splice(sel0, 1); order.unshift(sel0); }
+    for (const n of order) {
       const k = cands.items[n];
       if (!candVisible(k)) continue;
       const b = candBox(k, w, h, dpr);
@@ -1513,7 +1594,7 @@
       c.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
       if (cands.ids && (b.x1 - b.x0 > 30 * dpr || on) && b.y1 - b.y0 > 12 * dpr) {
         c.fillStyle = on ? '#ffd166' : st ? SCORE_COLOUR[st] : CAND;
-        c.fillText(k.label ? `${k.id} ${k.label}` : k.id, Math.max(0, b.x0) + 2 * dpr, Math.max(0, b.y0) + 2 * dpr);
+        placeLabel(c, k.label ? `${k.id} ${k.label}` : k.id, Math.max(0, b.x0) + 2 * dpr, Math.max(0, b.y0) + 2 * dpr, Math.min(h, b.y1), dpr, on);
       }
     }
   }
@@ -1530,7 +1611,7 @@
       const colour = st ? SCORE_COLOUR[st] : 'rgba(77, 216, 255, 0.85)';
       c.strokeStyle = colour;
       c.strokeRect(b.x0 - 2 * dpr, b.y0 - 2 * dpr, b.x1 - b.x0 + 4 * dpr, b.y1 - b.y0 + 4 * dpr);
-      if (cands.ids && b.y1 - b.y0 > 12 * dpr) { c.fillStyle = colour; c.fillText(`${k.id}${st === 'miss' ? ' missed' : ''}`, Math.max(0, b.x0), Math.min(h, b.y1 + 13 * dpr)); }
+      if (cands.ids && b.y1 - b.y0 > 12 * dpr) { c.fillStyle = colour; placeLabel(c, `${k.id}${st === 'miss' ? ' missed' : ''}`, Math.max(0, b.x0), Math.min(h - 13 * dpr, b.y1 + 2 * dpr), h, dpr); }
     }
     c.setLineDash([]); c.textBaseline = 'top';
   }

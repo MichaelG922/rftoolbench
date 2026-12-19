@@ -575,7 +575,8 @@ No build step and no dependencies: the tests use Node's built-in runner (Node 18
 
 ```bash
 node --test test/*.test.js                               # ~290 unit tests, about a minute (see below)
-node tools/devserver.js <recording> [--candidates FILE]  # the viewer in a browser, same host code (UI work / tests)
+node --test test/ui/*.test.js                            # the viewer in headless Chrome: draws, no errors, no text over text
+node tools/devserver.js <recording> [--candidates FILE]  # the viewer in a browser, same host code (UI work)
 node tools/symrate-sweep.js [--seed 1] [--count 40]      # symbol-rate estimator accuracy and false alarms (before / after a change)
 python3 tools/package_vsix.py                            # -> dist/rftoolbench-<version>.vsix (no Node tooling needed)
 npx @vscode/vsce package                                 # or the standard packager (honours .vscodeignore)
@@ -587,6 +588,13 @@ The tests use synthetic recordings written to a temporary folder, so they need n
 with a `<name>.expect.json` beside it to what it says, for example
 `{"symbol_rate": null, "occupied_bandwidth_hz": [100000, 250000], "box": {"time": "0:5", "freq": "99.8M:100M"}}`
 (no symbol rate expected: analog FM). It is skipped when `sample/` holds no recordings.
+
+`test/ui/` runs the viewer in a real browser: headless Chrome or Chromium, driven over its DevTools protocol (Node 22+'s
+own WebSocket, still no dependencies), showing `tools/devserver.js`. The page records every piece of canvas text with its
+box, so the tests catch labels drawn over each other. A browser is found from `RFTB_CHROME`, the PATH, or Playwright's
+download cache (`npx playwright install chromium`); without one the tests are skipped. They launch it with
+`--no-sandbox`, as Playwright does (Ubuntu 23.10+ withholds the user namespaces its sandbox needs); the page is only the
+local devserver.
 
 | File | Covers |
 |---|---|

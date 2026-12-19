@@ -1,0 +1,122 @@
+'use strict';
+// The viewer in a real browser (headless Chrome through test/ui/browser.js, the page served by tools/devserver.js): it draws,
+// throws nothing, and its text does not overlap. Skipped when no browser is found (see browser.js).
+//   node --test test/ui/*.test.js
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const synth = require('../../src/synth');
+const { findChrome, launch, devserver, until, overlaps } = require('./browser');
+
+const skip = findChrome() ? false : 'no Chrome / Chromium found (set RFTB_CHROME, or install one)';
+
+/** The README's example recording, and a candidates file with two boxes that start at the same corner. */
+function fixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rftb-ui-'));
+  const base = path.join(dir, 'example');
+  synth.writeRecording(synth.EXAMPLE, base);
+  const cands = path.join(dir, 'candidates.json');
+  fs.writeFileSync(cands, JSON.stringify({
+    candidates: [ // over the QPSK burst (433.92 MHz + 100 kHz, 0.1-0.4 s), all from its start
+      { id: 'burst-a', label: 'whole burst', frequency_hz: 434.02e6, bandwidth_hz: 80e3, start_time_s: 0.1, end_time_s: 0.4 },
+      { id: 'burst-a-first', label: 'first part', frequency_hz: 434.02e6, bandwidth_hz: 80e3, start_time_s: 0.1, end_time_s: 0.25 },
+      { id: 'burst-a-start', label: 'its start', frequency_hz: 434.02e6, bandwidth_hz: 80e3, start_time_s: 0.1, end_time_s: 0.15 },
+    ],
+  }));
+  return { dir, meta: `${base}.sigmf-meta`, cands };
+}
+
+/** The viewer open on `file`, drawn. -> {page, server, close()}. */
+async function open(file, args = []) {
+  const server = await devserver(file, args);
+  let page;
+  try {
+    page = await launch();
+    await page.goto(server.url);
+    // drawn: frequency labels on the axis and something other than one colour on the waterfall
+    await until(() => page.eval(`(() => {
+      const wf = document.getElementById('wf'); if (!wf || !wf.width) return false;
+      const d = wf.getContext('2d').getImageData(0, 0, wf.width, wf.height).data;
+      let lo = 255, hi = 0; for (let k = 0; k < d.length; k += 4 * 97) { lo = Math.min(lo, d[k + 1]); hi = Math.max(hi, d[k + 1]); }
+      return hi - lo > 40 && (window.__text.faxis || []).length > 3;
+    })()`), { what: 'the waterfall to draw', timeout: 30000 });
+  } catch (e) {
+    if (page) await page.close();
+    await server.close();
+    throw e;
+  }
+  return { page, server, close: async () => { await page.close(); await server.close(); } };
+}
+
+test('viewer in a browser: draws the recording, with no errors in the page', { skip, timeout: 120000 }, async () => {
+  const { dir, meta } = fixture();
+  const v = await open(meta);
+  try {
+    const info = await v.page.eval(`document.getElementById('info').textContent`);
+    assert.match(info, /1 (M|Ms)ps|1\.000 MHz|1 MHz/i, info);
+    assert.deepStrictEqual(v.page.errors, []);
+    for (const id of ['faxis', 'taxis']) assert.deepStrictEqual(overlaps((await v.page.eval('window.__text'))[id] || []), [], `${id} labels overlap`);
+  } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #15: candidates that start at the same corner drew their labels over each other; the occupancy caption sat on the band bars
+test('viewer in a browser: labels of co-located candidates, captions and band bars do not overlap', { skip, timeout: 120000 }, async () => {
+  const { dir, meta, cands } = fixture();
+  const v = await open(meta, ['--candidates', cands]);
+  try {
+    const { page } = v;
+    await page.eval(`document.getElementById('candload').click()`);
+    await until(() => page.eval(`(window.__text.overlay || []).filter((t) => /^burst-a/.test(t.text)).length`), { what: 'the candidate labels' });
+    await page.eval(`document.getElementById('maskflat').click()`);
+    await until(() => page.eval(`!document.getElementById('occupancy').disabled`), { what: 'the mask' });
+    await page.eval(`document.getElementById('occupancy').click()`);
+    await until(() => page.eval(`(window.__text.spec || []).some((t) => /^Occupancy above the mask/.test(t.text))`), { what: 'the occupancy caption' });
+    const text = await page.eval('window.__text');
+    // the example's bands draw labelled bars on both plots
+    assert.ok((text.spec || []).some((t) => /chirp/.test(t.text)), `band bars on the spectrum: ${(text.spec || []).map((t) => t.text)}`);
+    const shown = text.overlay.filter((t) => /^burst-a/.test(t.text)).map((t) => t.text);
+    assert.ok(shown.length >= 2, `the nested candidates' labels, stacked: ${shown}`);
+    for (const id of ['overlay', 'spec']) {
+      const bad = overlaps(text[id] || []);
+      assert.deepStrictEqual(bad.map(([a, b]) => `${a.text} | ${b.text}`), [], `${id}: text over text`);
+    }
+    assert.deepStrictEqual(page.errors, []);
+  } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// #15: the selection panel, pinned bottom right, hid the box it describes (the 16QAM burst at +250 kHz, 0.6-0.9 s)
+test('viewer in a browser: the selection panel moves off the selection', { skip, timeout: 120000 }, async () => {
+  const { dir, meta } = fixture();
+  const v = await open(meta);
+  try {
+    const { page } = v;
+    const r = await page.eval(`(() => { const b = document.getElementById('overlay').getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height }; })()`);
+    // the whole recording is in view: -500 to +500 kHz across, 0 to 1 s down
+    const at = (f, t) => [r.x + ((f + 500e3) / 1e6) * r.w, r.y + t * r.h];
+    const drag = async (from, to) => {
+      await page.mouse('mouseMoved', ...from, { button: 'none' });
+      await page.mouse('mousePressed', ...from);
+      for (let k = 1; k <= 8; k++) await page.mouse('mouseMoved', from[0] + ((to[0] - from[0]) * k) / 8, from[1] + ((to[1] - from[1]) * k) / 8);
+      await page.mouse('mouseReleased', ...to);
+    };
+    const covered = () => page.eval(`(() => {
+      const p = document.getElementById('selpanel'); if (p.hidden) return null;
+      const a = p.getBoundingClientRect();
+      return { a: [a.left, a.top, a.right, a.bottom] };
+    })()`);
+    for (const [f0, t0, f1, t1] of [[200e3, 0.6, 300e3, 0.9], [-450e3, 0.7, -350e3, 0.95], [200e3, 0.05, 480e3, 0.3]]) {
+      const from = at(f0, t0), to = at(f1, t1);
+      await page.eval(`(() => { const p = document.getElementById('selpanel'); if (!p.hidden) document.getElementById('selclear').click(); })()`);
+      await drag(from, to);
+      const p = await until(covered, { what: 'the selection panel' });
+      await until(async () => { const q = await covered(); return q && q.a.join() === p.a.join(); }, { what: 'the panel to settle' });
+      const [l, t, rr, b] = (await covered()).a;
+      const ox = Math.max(0, Math.min(rr, to[0]) - Math.max(l, from[0])), oy = Math.max(0, Math.min(b, to[1]) - Math.max(t, from[1]));
+      assert.strictEqual(ox * oy, 0, `the panel (${[l, t, rr, b].map(Math.round)}) covers the selection (${[...from, ...to].map(Math.round)})`);
+    }
+    assert.deepStrictEqual(page.errors, []);
+  } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
