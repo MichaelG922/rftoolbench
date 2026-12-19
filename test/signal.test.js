@@ -587,3 +587,24 @@ test('symbol rate: GFSK under a DC spike keeps its rate; short-window FM tones a
     assert.ok(p === null || Math.abs(p.tone - 19e3) < 50, `FM pilot: ${JSON.stringify(p)}`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #17: broadcast FM's 19 kHz stereo pilot gave itself (or twice itself) as the rate: its tone in the frequency sits at the
+// rate, as BPSK's own does. No symbol rate in use is within 0.15 % of 19 / 38 kHz: with the pilot seen it is no rate; on
+// a box of FM's sidebands alone (no carrier: no pilot tone to see) the rate is marked as maybe the pilot's
+test('symbol rate: broadcast FM\'s stereo pilot gives no rate, or one marked as the pilot (#17)', { timeout: 120000 }, () => {
+  const { estimate, fm, P } = SR17;
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'rftb-17d-'));
+  try {
+    const FS = 500e3, N = 500000;
+    // a quiet moment: the pilot at 10 % of 75 kHz deviation, with low audio
+    const wfm = () => fm(FS, 75e3, (t) => 0.1 * Math.sin(P * 19e3 * t) + 0.04 * Math.sin(P * 450 * t) * (0.5 + 0.5 * Math.sin(P * 3 * t)) + 0.03 * Math.sin(P * 1300 * t + 2 * Math.sin(P * 2 * t)));
+    for (const [name, box] of [['wfm-200k', 200e3], ['wfm-120k', 120e3], ['wfm-60k', 60e3]]) {
+      const e = estimate(dir, name, FS, N, wfm(), 30, box);
+      assert.ok(e === null || e.pilot || e.tone, `${name}: ${JSON.stringify(e)}`);
+      if (e) assert.ok(!(Math.abs(e.rate / 19e3 - 1) < 0.0015 || Math.abs(e.rate / 38e3 - 1) < 0.0015) || e.pilot, `${name}: ${JSON.stringify(e)}`);
+    }
+    // a 19.2 kBd signal (1 % away) is not taken for it
+    const g = estimate(dir, 'gfsk19k2', FS, 200000, SR17.fsk(FS, 19200, 9600, SR17.random(), 0.5), 30, 60e3);
+    assert.ok(g && Math.abs(g.rate / 19200 - 1) < 0.005 && !g.pilot, `GFSK 19.2 kBd: ${JSON.stringify(g)}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -117,9 +117,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
     rate) can still give a wrong, low rate: draw the box closer. Analog modulation (FM voice or broadcast, AM) mostly gives
     none, but some still gives a rate (FM voice). A rate that may be an FM tone's (the frequency is mostly one sine, at half
     the rate or at it, as a 1010 preamble's is: a test tone, CTCSS, a quiet station's stereo pilot) or two tones' beat (an
-    SSB two-tone test; a preamble cut to two lines) mostly says so in the note. Or type it, or drag across N symbols on the
-    middle plot (N in *drag =*). *Grid* draws the symbol boundaries over the plot, aligned by maximum-energy timing; a click
-    aligns them by hand.
+    SSB two-tone test; a preamble cut to two lines), or broadcast FM's 19 kHz stereo pilot, mostly says so in the note. Or
+    type it, or drag across N symbols on the middle plot (N in *drag =*). *Grid* draws the symbol boundaries over the plot,
+    aligned by maximum-energy timing; a click aligns them by hand.
   - **Right:** one of
     - **Constellation:** the raw I/Q density.
     - **Eye diagram:** the middle plot's series (I for I/Q and phase) folded two symbols wide at the symbol rate, the

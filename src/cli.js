@@ -185,7 +185,7 @@ function measure(d, box, { window = 'hann', timeDomain: withTd = true } = {}) {
       for (const k of ['x2', 'x4', 'x8']) { const s = S.lineSpectrum(iq, k); lines[k] = s.peak ? { frequency_hz: s.peak.freq, prominence_db: s.peak.prominence } : null; }
       out.time_domain = {
         iq_rate_hz: iq.rate, iq_samples: iq.n, iq_start_s: iq.t0, whole_box: iq.fullBox,
-        symbol_rate: sym ? { rate_hz: sym.rate, from: sym.kind, prominence_db: sym.prominence, ...(sym.dcRemoved ? { dc_removed: true } : {}), ...(sym.tone ? { or_fm_tone_hz: sym.tone } : {}), ...(sym.twoTones ? { or_two_tones_offset_hz: sym.twoTones } : {}) } : null,
+        symbol_rate: sym ? { rate_hz: sym.rate, from: sym.kind, prominence_db: sym.prominence, ...(sym.dcRemoved ? { dc_removed: true } : {}), ...(sym.tone ? { or_fm_tone_hz: sym.tone } : {}), ...(sym.pilot ? { or_fm_stereo_pilot: true } : {}), ...(sym.twoTones ? { or_two_tones_offset_hz: sym.twoTones } : {}) } : null,
         ccdf: { papr_db: cc.papr, db_at: { '10%': cc.at.p10, '1%': cc.at.p1, '0.1%': cc.at.p01, '0.01%': cc.at.p001 } },
         carrier_lines: lines,
       };

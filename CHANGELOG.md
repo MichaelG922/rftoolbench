@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Fixed
+- **Broadcast FM's stereo pilot as a symbol rate:** on a real broadcast FM capture, 6 of 14 boxes still giving a rate gave
+  the 19 kHz pilot (18999.5 Hz): its tone in the frequency sits at the rate, which the analog check lets by for BPSK's own
+  tone there. A pilot tone (within 0.15 % of 19 kHz, held to +-2 Hz by the standard) in the frequency now means a
+  broadcast station: no rate. A box on the station's sidebands without its carrier sees the pilot only as the spacing of
+  their lines: a rate of 19 or 38 kHz there is marked *or broadcast FM's 19 kHz stereo pilot* (CLI `or_fm_stereo_pilot`).
+  No symbol rate in use is that close (19.2 kBd is 1 % away). The real capture now gives a rate in 7 of 462 boxes, 4 of
+  them marked. (#17)
 - **Symbol rate under a DC spike:** GFSK with a receiver's DC offset in the box (as strong as the signal or up to 20 dB
   stronger) gave half its rate or none: the offset makes |x + d|^2 swing with the signal's phase. When the window has a
   real mean and, without it, a flat envelope (FSK; not OOK, ASK or AM, whose mean is their own carrier, nor an FM tone's

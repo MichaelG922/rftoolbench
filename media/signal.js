@@ -210,6 +210,8 @@
   /** The symbol rate as the most prominent line of the env and fsk spectra. -> {rate, kind, prominence} or null when neither line
    *  stands at least `minProminence` dB over its spectrum's median (no periodic symbol structure found). */
   const plain = ({ rate, kind, prominence }) => ({ rate, kind, prominence });
+  /** Broadcast FM's stereo pilot, 19 kHz (held to +-2 Hz): within 0.15 %. */
+  const PILOT = 19e3, isPilot = (p) => Math.abs(p / PILOT - 1) < 0.0015;
   function estimateSymbolRate(iq, opts = {}) {
     const r = estimateRate(iq, opts);
     // A DC offset (a receiver's spike at the box's centre) added to a constant-envelope signal (FSK, GFSK) halves the rate
@@ -292,6 +294,10 @@
       const tones = modulationTones(iq2, maxHz);
       // a whole multiple of the rate, to 0.3 % (the rate itself included: BPSK with a carrier offset has a lone tone there)
       const harmonic = (p, r) => { const k = Math.round(p / r); return k >= 1 && Math.abs(p / r - k) < 0.003 * k; };
+      // broadcast FM's stereo pilot (19 kHz, held to +-2 Hz) in the frequency: a broadcast FM station, whose lines are none of
+      // them a symbol rate (the pilot's own, at the rate or half of it, escapes the rule above: a tone at the rate would be
+      // BPSK's). A digital signal puts a tone there only at 19 or 38 kBd, rates not in use (19.2 kBd is 1 % away). (#17)
+      if (tones.some(isPilot)) return null;
       const analog = found.filter((l) => tones.some((p) => p >= l.rate / 8 && p <= 8 * l.rate && !harmonic(p, l.rate)));
       // what stays must be the rate under each line that went (a multiple of it): else the signal is analog throughout
       for (const l of analog) found.splice(found.indexOf(l), 1);
@@ -315,6 +321,9 @@
       const t = sineIn(iqN, hz);
       if (t) { r.tone = t; break; }
     }
+    // a rate of 19 or 38 kHz with no pilot tone seen (a box on FM's sidebands, without its carrier, sees the pilot only as the
+    // spacing of their lines): marked as maybe the pilot's (#17)
+    if (isPilot(r.rate) || isPilot(r.rate / 2)) r.pilot = true;
     // or two tones beating at the rate (pair.hz, from isTone)
     if (pair.hz && Math.abs((pair.hz[1] - pair.hz[0]) / r.rate - 1) < 0.01) r.twoTones = pair.hz; // Hz from the box's centre
     return r;
