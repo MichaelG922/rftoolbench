@@ -335,14 +335,24 @@
   // ---------- overlay: playhead, selection, annotations, crosshair ----------
   // the overlay's labels this frame, so none is drawn over another (#15): each takes the first free line at or below where it
   // belongs, within its box; with none free it is left out (hover or select the box to read it). The band bars' lanes are taken.
-  let labelsPlaced = [];
-  /** Text with its top-left at (x, y), or on a free line below it down to yMax. force: drawn even with no free line (on a
-   *  backing, over whatever is there): the selected box's. -> whether drawn. */
+  // (indexed in a grid of 128 x 16 pixel cells: a thousand candidates' labels stay cheap)
+  let labelsPlaced = new Map();
+  const LABEL_TRIES = 12;
+  const gridKeys = (x0, x1, y0, y1, fn) => {
+    for (let gy = Math.floor(y0 / 16); gy <= Math.floor((y1 - 1e-6) / 16); gy++) for (let gx = Math.floor(x0 / 128); gx <= Math.floor((x1 - 1e-6) / 128); gx++) fn(`${gx},${gy}`);
+  };
+  function reserveLabel(r) { gridKeys(r.x0, r.x1, r.y0, r.y1, (k) => { const a = labelsPlaced.get(k); if (a) a.push(r); else labelsPlaced.set(k, [r]); }); }
+  /** Text with its top-left at (x, y), or on a free line below it down to yMax (at most LABEL_TRIES lines). force: drawn even
+   *  with no free line (on a backing, over whatever is there): the selected box's. -> whether drawn. */
   function placeLabel(c, text, x, y, yMax, dpr, force = false) {
     const tw = c.measureText(text).width, lh = 13 * dpr;
-    const free = (y0) => !labelsPlaced.some((r) => x < r.x1 && x + tw > r.x0 && y0 < r.y1 && y0 + lh > r.y0);
+    const free = (y0) => {
+      let ok = true;
+      gridKeys(x, x + tw, y0, y0 + lh, (k) => { if (ok) for (const r of labelsPlaced.get(k) || []) if (x < r.x1 && x + tw > r.x0 && y0 < r.y1 && y0 + lh > r.y0) { ok = false; break; } });
+      return ok;
+    };
     let at = y;
-    while (!free(at) && at + 2 * lh <= Math.max(yMax, y + lh)) at += lh;
+    for (let n = 1; !free(at) && n < LABEL_TRIES && at + 2 * lh <= Math.max(yMax, y + lh); n++) at += lh;
     if (!free(at)) {
       if (!force) return false;
       at = y;
@@ -352,7 +362,7 @@
     }
     c.textBaseline = 'top';
     c.fillText(text, x, at);
-    labelsPlaced.push({ x0: x, x1: x + tw, y0: at, y1: at + lh });
+    reserveLabel({ x0: x, x1: x + tw, y0: at, y1: at + lh });
     return true;
   }
 
@@ -360,8 +370,10 @@
     const c = ctx.overlay, w = canvases.overlay.width, h = canvases.overlay.height, dpr = window.devicePixelRatio || 1;
     c.clearRect(0, 0, w, h);
     if (!view) return;
-    { const lay = bandLayout(w, dpr); labelsPlaced = lay.items.map((v) => ({ x0: v.x0, x1: v.x1, y0: v.y, y1: v.y + lay.barH })); }
+    { const lay = bandLayout(w, dpr); labelsPlaced = new Map(); for (const v of lay.items) reserveLabel({ x0: v.x0, x1: v.x1, y0: v.y, y1: v.y + lay.barH }); }
     c.font = `${11 * dpr}px ${fontFamily()}`;
+    // the selected candidate's label first of all: it is the one being looked at (#15)
+    const selLabel = selectedCandLabel(c, w, h, dpr);
     if (ui.annotations && info.annotations.length) {
       c.lineWidth = dpr;
       for (const a of info.annotations) {
@@ -389,7 +401,7 @@
     drawMarkers(c, w, h, dpr, false);
     drawEvents(c, w, h, dpr);
     drawTruth(c, w, h, dpr);
-    drawCandidates(c, w, h, dpr);
+    drawCandidates(c, w, h, dpr, selLabel);
     for (const b of allBands()) { // faint band edges down the waterfall; the labelled bars sit at its top
       c.strokeStyle = 'rgba(194, 60, 194, 0.35)'; c.lineWidth = dpr; c.setLineDash([4 * dpr, 4 * dpr]);
       for (const f of [b.f0, b.f1]) { const x = Math.round(fToX(relFreq(f), w)) + 0.5; c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke(); }
@@ -657,8 +669,8 @@
     c.fillStyle = '#3ddc84'; c.font = `${10 * dpr}px ${fontFamily()}`; c.textBaseline = 'top';
     caption(c, `Occupancy above the mask${cnt ? ` · mean ${(100 * sum / cnt).toFixed(1)} % over its span` : ''}`, 'left', dpr);
     c.textBaseline = 'top'; c.textAlign = 'right';
-    // (100 % under any caption on the right)
-    for (const v of [0, 0.5, 1]) c.fillText(`${v * 100}%`, w - 6 * dpr, v === 1 ? Math.max(yOf(1), captionY.right) : yOf(v) - 11 * dpr);
+    // (100 % only where it belongs: not when captions on the right take its place)
+    for (const v of [0, 0.5, 1]) if (v < 1 || yOf(1) >= captionY.right) c.fillText(`${v * 100}%`, w - 6 * dpr, v === 1 ? yOf(1) : yOf(v) - 11 * dpr);
     c.textAlign = 'left';
   }
 
@@ -882,7 +894,7 @@
    *  and none of the other panels shown there (#15): bottom right, else bottom left, top right (under the overview), top left. */
   function placeSelPanel(box) {
     const panel = $('selpanel');
-    if (panel.hidden) return;
+    if (panel.hidden || drag) return; // (held during a drag: it would jump under the pointer)
     const W = canvases.overlay.clientWidth, H = canvases.overlay.clientHeight, pw = panel.offsetWidth, ph = panel.offsetHeight;
     if (!W || !H || !pw) return;
     const shown = (id) => { const e = $(id); return e && !e.hidden && e.offsetWidth ? { x0: e.offsetLeft, x1: e.offsetLeft + e.offsetWidth, y0: e.offsetTop, y1: e.offsetTop + e.offsetHeight } : null; };
@@ -895,7 +907,8 @@
       { left: 10, top: 10, x0: 10, y0: 10 },
     ];
     const cover = (s, r) => Math.max(0, Math.min(s.x0 + pw, r.x1) - Math.max(s.x0, r.x0)) * Math.max(0, Math.min(s.y0 + ph, r.y1) - Math.max(s.y0, r.y0));
-    const fits = (s) => s.y0 >= 0 && s.y0 + ph <= H;
+    // (a window too small for any corner: the one hiding least)
+    const fits = (s) => (ph > H - 20 ? true : s.y0 >= 0 && s.y0 + ph <= H);
     let best = spots[0], bestCost = Infinity;
     for (const sp of spots) {
       if (!fits(sp)) continue;
@@ -1577,7 +1590,17 @@
     if (y1 - y0 < minPx) { const m = (y0 + y1) / 2; y0 = m - minPx / 2; y1 = m + minPx / 2; }
     return { x0, x1, y0, y1 };
   }
-  function drawCandidates(c, w, h, dpr) {
+  /** The selected candidate's label, placed before every other: -> the candidate, or null. */
+  function selectedCandLabel(c, w, h, dpr) {
+    const k = cands.selected;
+    if (!k || !cands.show || !cands.ids || !candVisible(k)) return null;
+    const b = candBox(k, w, h, dpr);
+    if (!b || !(b.y1 - b.y0 > 12 * dpr)) return null;
+    c.fillStyle = '#ffd166';
+    placeLabel(c, k.label ? `${k.id} ${k.label}` : k.id, Math.max(0, b.x0) + 2 * dpr, Math.max(0, b.y0) + 2 * dpr, Math.min(h, b.y1), dpr, true);
+    return k;
+  }
+  function drawCandidates(c, w, h, dpr, labelled = null) {
     if (!cands.show || !cands.items.length) return;
     c.lineWidth = 1.25 * dpr;
     c.textBaseline = 'top'; c.textAlign = 'left';
@@ -1592,7 +1615,7 @@
       const on = k === cands.selected, st = scored && scored.byCand.get(n);
       c.strokeStyle = on ? '#ffd166' : st ? SCORE_COLOUR[st] : CAND;
       c.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
-      if (cands.ids && (b.x1 - b.x0 > 30 * dpr || on) && b.y1 - b.y0 > 12 * dpr) {
+      if (cands.ids && k !== labelled && (b.x1 - b.x0 > 30 * dpr || on) && b.y1 - b.y0 > 12 * dpr) {
         c.fillStyle = on ? '#ffd166' : st ? SCORE_COLOUR[st] : CAND;
         placeLabel(c, k.label ? `${k.id} ${k.label}` : k.id, Math.max(0, b.x0) + 2 * dpr, Math.max(0, b.y0) + 2 * dpr, Math.min(h, b.y1), dpr, on);
       }
@@ -1611,7 +1634,7 @@
       const colour = st ? SCORE_COLOUR[st] : 'rgba(77, 216, 255, 0.85)';
       c.strokeStyle = colour;
       c.strokeRect(b.x0 - 2 * dpr, b.y0 - 2 * dpr, b.x1 - b.x0 + 4 * dpr, b.y1 - b.y0 + 4 * dpr);
-      if (cands.ids && b.y1 - b.y0 > 12 * dpr) { c.fillStyle = colour; placeLabel(c, `${k.id}${st === 'miss' ? ' missed' : ''}`, Math.max(0, b.x0), Math.min(h - 13 * dpr, b.y1 + 2 * dpr), h, dpr); }
+      if (cands.ids && b.y1 - b.y0 > 12 * dpr) { c.fillStyle = colour; placeLabel(c, `${k.id}${st === 'miss' ? ' missed' : ''}`, Math.max(0, b.x0), Math.min(h - 13 * dpr, b.y1 + 2 * dpr), Math.min(h, b.y1 + 2 * dpr + 4 * 13 * dpr), dpr); }
     }
     c.setLineDash([]); c.textBaseline = 'top';
   }

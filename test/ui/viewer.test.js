@@ -9,7 +9,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const synth = require('../../src/synth');
-const { findChrome, launch, devserver, until, overlaps } = require('./browser');
+const { findChrome, launch, devserver, until, overlaps, closeAll } = require('./browser');
+
+test.after(closeAll); // (a test that timed out never ran its own cleanup)
 
 const skip = findChrome() ? false : 'no Chrome / Chromium found (set RFTB_CHROME, or install one)';
 

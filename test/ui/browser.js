@@ -12,6 +12,15 @@ const net = require('net');
 
 const ROOT = path.join(__dirname, '..', '..');
 
+// everything started, so a test that times out (whose own cleanup never runs) leaves nothing behind: closeAll() in an after
+// hook, and the same synchronously as the process exits
+const live = new Set();
+function closeAll() {
+  for (const x of live) { try { x.kill(); } catch { /* gone */ } }
+  live.clear();
+}
+process.on('exit', closeAll);
+
 function findChrome() {
   if (process.env.RFTB_CHROME) return fs.existsSync(process.env.RFTB_CHROME) ? process.env.RFTB_CHROME : null;
   if (typeof WebSocket !== 'function') return null; // (Node 21 and older)
@@ -80,10 +89,13 @@ async function launch({ width = 1600, height = 1000 } = {}) {
   { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+  const entry = { kill: () => { try { proc.kill('SIGKILL'); } catch { /* gone */ } try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* still held */ } } };
+  live.add(entry);
   const close = async () => {
     try { proc.kill('SIGKILL'); } catch { /* gone */ }
     await sleep(100);
     fs.rmSync(dir, { recursive: true, force: true });
+    live.delete(entry);
   };
   try {
     const port = await until(() => { if (proc.exitCode !== null || proc.signalCode) throw new Error(`the browser exited: ${stderr.trim().split('\n').slice(0, 2).join(' ')}`); try { return +fs.readFileSync(path.join(dir, 'DevToolsActivePort'), 'utf8').split('\n')[0] || null; } catch { return null; } },
@@ -96,6 +108,9 @@ async function launch({ width = 1600, height = 1000 } = {}) {
     await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('DevTools connection failed')); });
     let id = 0;
     const pending = new Map(), errors = [], listeners = [];
+    entry.ws = ws;
+    const killEntry = entry.kill;
+    entry.kill = () => { try { ws.close(); } catch { /* closed */ } killEntry(); };
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data);
       if (m.id && pending.has(m.id)) {
@@ -148,6 +163,9 @@ async function devserver(file, args = []) {
   let out = '';
   proc.stdout.on('data', (d) => { out += d; });
   proc.stderr.on('data', (d) => { out += d; });
+  const entry = { kill: () => { try { proc.kill('SIGKILL'); } catch { /* gone */ } } };
+  live.add(entry);
+  proc.on('exit', () => live.delete(entry));
   await until(() => out.includes('http://') || proc.exitCode !== null, { what: 'the devserver' });
   if (proc.exitCode !== null) throw new Error(`devserver exited: ${out}`);
   return {
@@ -170,4 +188,4 @@ function overlaps(boxes, slack = 1) {
   return out;
 }
 
-module.exports = { findChrome, launch, devserver, until, sleep, overlaps };
+module.exports = { findChrome, launch, devserver, until, sleep, overlaps, closeAll };
