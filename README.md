@@ -115,11 +115,11 @@ number of samples opens with a note suggesting the datatype may be wrong.
     is in it) is first filtered to its own band. No rate much wider than that band (1.5×), nor wider than the box, is taken,
     and an unmodulated carrier has none, so the box can be loose. A very wide box around a slow signal (a thousand times its
     rate) can still give a wrong, low rate: draw the box closer. Analog modulation (FM voice or broadcast, AM) mostly gives
-    none, but some still gives a rate (FM voice). A rate that may be an FM tone's (the frequency is mostly one sine, at half
-    the rate or at it, as a 1010 preamble's is: a test tone, CTCSS, a quiet station's stereo pilot) or two tones' beat (an
-    SSB two-tone test; a preamble cut to two lines), or broadcast FM's 19 kHz stereo pilot, mostly says so in the note. Or
-    type it, or drag across N symbols on the middle plot (N in *drag =*). *Grid* draws the symbol boundaries over the plot,
-    aligned by maximum-energy timing; a click aligns them by hand.
+    none, but some still gives a rate (FM voice: see [Known limitations](#known-limitations)). A rate that may be an FM
+    tone's (the frequency is mostly one sine, at half the rate or at it, as a 1010 preamble's is: a test tone, CTCSS, a
+    quiet station's stereo pilot) or two tones' beat (an SSB two-tone test; a preamble cut to two lines), or broadcast FM's
+    19 kHz stereo pilot, mostly says so in the note. Or type it, or drag across N symbols on the middle plot (N in *drag
+    =*). *Grid* draws the symbol boundaries over the plot, aligned by maximum-energy timing; a click aligns them by hand.
   - **Right:** one of
     - **Constellation:** the raw I/Q density.
     - **Eye diagram:** the middle plot's series (I for I/Q and phase) folded two symbols wide at the symbol rate, the
@@ -637,6 +637,33 @@ If `node` is not on your PATH, a VS Code remote server's bundled one works: `~/.
 
 To debug: open this folder in VS Code and press F5 (*Run RF Toolbench*). That starts an Extension Development Host; open a
 recording there.
+
+## Known limitations
+
+### Symbol-rate estimate
+
+The estimate looks at one window at a time and reports the strongest periodic line it finds. Some signals put a line where a
+symbol rate would be, and nothing in a single window tells them apart from digital data. When this happens the rate is still
+shown. Treat it as a hint, not as an identification.
+
+- **Voice gives a rate now and then.** FM voice can make a line in its envelope or frequency transitions, and so can AM
+  voice or voice with a CTCSS tone, more often in wide boxes and at high SNR. You then get a confident-looking rate of a few
+  hundred hertz to a few kilohertz with no caveat in the note. On a real broadcast FM capture, 7 of 462 test boxes still
+  give a rate: 4 of them are marked as possibly the stereo pilot, and 3 are not marked (88 Hz in one box beside the station, and two
+  0.1-0.2 s windows near 19 kHz but outside the pilot's tolerance). On the 48 kHz audio extracted from it, 1 of 72 boxes
+  gives a rate (174 Hz). Listen to the signal (*Listen*) or look at *Frequency* in Time / IQ before trusting a rate on
+  something that may be analog.
+- **Some rates are ambiguous by nature.** A 1010 preamble looks the same as an FM tone at half its rate, and cut down by a
+  box it looks the same as two beating tones. The rate is kept and the note adds what else it may be (*or an FM tone*, *or
+  two tones*, *or broadcast FM's 19 kHz stereo pilot*). Tones with little deviation and very short windows are not always
+  marked.
+- **DC offsets.** A receiver's DC spike in the box can halve the rate found for GFSK. That is corrected when the offset is
+  up to a few times stronger than the signal (the note then says the DC offset was taken out). A much stronger offset still
+  hides the rate, and FSK at a whole modulation index (deviation = rate / 2) under DC is not corrected. Draw the box off the
+  spike when you can.
+- **Very wide boxes:** a box a thousand times wider than a slow signal can still give a wrong, low rate. Draw the box close.
+
+These limits were investigated in [issue #17](https://github.com/MichaelG922/rftoolbench/issues/17).
 
 ## Roadmap
 

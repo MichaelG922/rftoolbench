@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Documentation
+- **Known limitations of the symbol-rate estimate** are now documented in the README: voice can still give an unmarked
+  rate, some rates are ambiguous by nature and only marked, and strong DC offsets or whole-index FSK under DC are not
+  corrected. (#17)
+
 ### Fixed
 - **Broadcast FM's stereo pilot as a symbol rate:** on a real broadcast FM capture, 6 of 14 boxes still giving a rate gave
   the 19 kHz pilot (18999.5 Hz): its tone in the frequency sits at the rate, which the analog check lets by for BPSK's own
