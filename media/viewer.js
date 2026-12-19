@@ -699,6 +699,16 @@
         if (x === xb) break;
       }
       c.strokeStyle = MASK; c.lineWidth = 1.5 * dpr; c.stroke();
+      // a flat mask after a scan: where the scan cut, raised to the noise's peaks (dashed)
+      if (mask.basis === 'mean' && scan.raisedDb > 0 && scan.raisedFor === mask) {
+        c.beginPath();
+        for (let x = xa; x <= xb; x = Math.min(xb, x + 2 * dpr)) {
+          const y = yOf(lvl(xToF(x, w)) + scan.raisedDb);
+          if (x === xa) c.moveTo(x, y); else c.lineTo(x, y);
+          if (x === xb) break;
+        }
+        c.setLineDash([5 * dpr, 4 * dpr]); c.lineWidth = dpr; c.stroke(); c.setLineDash([]);
+      }
       c.strokeStyle = 'rgba(255, 90, 54, 0.35)'; c.lineWidth = dpr; // span edges
       for (const x of [fToX(fA, w), fToX(fB, w)]) if (x >= 0 && x <= w) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke(); }
     }
@@ -1469,6 +1479,7 @@
     $('maskscan').textContent = 'Find new energy';
     if (msg.cancelled) { maskInfo('scan cancelled'); return; }
     scan.events = msg.events; scan.selected = -1;
+    scan.raisedDb = msg.raisedDb || 0; scan.raisedFor = mask; dirty.spec = true;
     maskInfo(`${msg.total} event${msg.total === 1 ? '' : 's'} in ${msg.seconds.toFixed(1)} s (FFT ${msg.plan.fftSize}, ${fmtTime(msg.plan.rowDt)} rows, every sample${msg.raisedDb > 0 ? `; flat line raised ${msg.raisedDb.toFixed(1)} dB to the noise's peaks` : ''})`);
     renderEvents(msg);
     dirty.overlay = true;
@@ -2060,6 +2071,8 @@
     nextMarker = markers.length + 1;
     userBands = (msg.marks && msg.marks.bands || []).map((b) => ({ ...b, user: true }));
     mask = msg.marks && msg.marks.mask && msg.marks.mask.points && msg.marks.mask.points.length >= 2 ? msg.marks.mask : null;
+    // saved before masks had a basis: two points at one level can only be Flat (dsp/mask.basisOf)
+    if (mask && !mask.basis && mask.points.length === 2 && mask.points[0].db === mask.points[1].db) mask.basis = 'mean';
     for (const id of ['maskedit', 'maskclear', 'maskscan', 'occupancy']) $(id).disabled = !mask;
     maskInfo();
     scan.events = []; scan.running = false; $('eventpanel').hidden = true;

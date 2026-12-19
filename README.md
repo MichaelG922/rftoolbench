@@ -205,9 +205,10 @@ number of samples opens with a note suggesting the datatype may be wrong.
 - **Mask and new energy** (the *Mask* row): spectrum masking and new-energy detection.
   - **Learn from view** sets the mask to the per-frequency peak of the visible waterfall plus the margin. Zoom onto a quiet
     stretch first; everything on screen then becomes the baseline. **Flat** sets a level line at the trace's median plus margin.
-    The trace is an average, and noise in a scan's cells peaks well over its average (each cell's power is exponential:
-    over a million cells, about 11 dB), so a scan raises a flat line by that much, and says so: the margin is over the
-    noise's peaks, as a learned mask's is.
+    The trace is an average (or, with *Average* off, a short one), and noise in a scan's cells peaks well over it: each
+    cell's power is exponential. So a scan raises a flat line to where noise alone would make about one event (over a
+    million cells, about 9.5 dB), says so, and draws the raised line dashed on the spectrum: the margin is over the noise's
+    peaks, as a learned mask's is. A flat mask saved by an earlier version is read the same way.
   - The mask is drawn only over its own span. The trace's excess over it is filled red.
   - *Edit*: drag points, click to add one, right- or Alt-click to delete.
   - The mask is saved with the recording's markers and bands.

@@ -30,11 +30,20 @@ function validateMask(mask) {
   }
 }
 
-/** How far noise alone peaks over its mean in a scan of `cells` cells, each the most of `per` independent bins (frames x
- *  pooled bins): the level one cell in the whole scan reaches, in dB. A bin's power is exponential about its mean, so the most of
- *  N is about ln N times the mean. */
-function noisePeakDb(cells, per) {
-  return 10 * Math.log10(Math.log(Math.max(2, cells * Math.max(1, per))));
+/** How far over its mean a flat line must sit for noise alone to make about one event in a scan of `cells` cells, each the
+ *  most of `per` independent bins (frames x pooled bins), where an event is two or more cells within `reach` cells of each
+ *  other, in dB. A bin's power is exponential about its mean, so a cell is over x times the mean with chance q = per e^-x, and
+ *  noise events number about cells q^2 reach: one for x = ln per + ln(cells reach) / 2. */
+function noisePeakDb(cells, per, reach = 1) {
+  return 10 * Math.log10(Math.log(Math.max(1, per)) + Math.log(Math.max(2, cells * Math.max(1, reach))) / 2);
+}
+
+/** A mask's basis: 'mean' (Flat: set against the averaged trace) or 'peak' (learned: the noise's own peaks). A mask saved
+ *  before masks had one, two points at one level, can only be a Flat one. */
+function basisOf(mask) {
+  if (mask.basis === 'mean' || mask.basis === 'peak') return mask.basis;
+  const p = mask.points;
+  return p.length === 2 && p[0].db === p[1].db ? 'mean' : 'peak';
 }
 
 // cells above the mask this close join one event (a burst's skirts, keyed carriers, FSK tones flickering): columns either way,
@@ -49,7 +58,9 @@ const JOIN_COLS = 3, JOIN_ROWS = 2, JOIN_SECONDS = 0.01, JOIN_MAX_ROWS = 64;
 function findEvents(data, plan, centerFreq, mask, { minCells = 2 } = {}) {
   validateMask(mask);
   const { rows, outCols: cols } = plan;
-  const raised = mask.basis === 'mean' ? noisePeakDb(rows * cols, (plan.frames || 1) * (plan.pool || 1)) : 0;
+  const rowDt0 = (plan.t1 - plan.t0) / rows;
+  const gapR = Math.min(JOIN_MAX_ROWS, Math.max(JOIN_ROWS, Math.ceil(JOIN_SECONDS / rowDt0))), gapC = JOIN_COLS;
+  const raised = basisOf(mask) === 'mean' ? noisePeakDb(rows * cols, (plan.frames || 1) * (plan.pool || 1), (2 * gapC + 1) * (gapR + 1)) : 0;
   const shift = 10 * Math.log10(plan.binHz / mask.binHz) + raised;
   const fLo = mask.points[0].f, fHi = mask.points[mask.points.length - 1].f;
   const thr = new Float64Array(cols);
@@ -60,8 +71,6 @@ function findEvents(data, plan, centerFreq, mask, { minCells = 2 } = {}) {
   const parent = new Int32Array(rows * cols).fill(-1); // -1: not above the mask
   const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
   const union = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); };
-  const rowDt0 = (plan.t1 - plan.t0) / rows;
-  const gapR = Math.min(JOIN_MAX_ROWS, Math.max(JOIN_ROWS, Math.ceil(JOIN_SECONDS / rowDt0))), gapC = JOIN_COLS;
   // each column's latest cell above the mask: joining a cell to those within reach joins it to everything within reach (the
   // older ones in a column within reach of this cell are within reach of the latest, so already joined to it)
   const lastRow = new Int32Array(cols).fill(-1 << 30), lastIdx = new Int32Array(cols);
@@ -100,4 +109,4 @@ function findEvents(data, plan, centerFreq, mask, { minCells = 2 } = {}) {
   return { events: events.slice(0, MAX_EVENTS), truncated: events.length > MAX_EVENTS, total: events.length, raisedDb: raised };
 }
 
-module.exports = { maskAt, findEvents, validateMask, noisePeakDb, MAX_EVENTS };
+module.exports = { maskAt, findEvents, validateMask, noisePeakDb, basisOf, MAX_EVENTS };

@@ -25,7 +25,7 @@ test('findEvents: connected regions above the mask, a one-row gap bridged, RBW s
   for (const r of [1, 2, 4]) data[r * cols + 2] = data[r * cols + 3] = -50; // rows 1-2, gap at 3, row 4: one event
   data[8 * cols + 6] = -40; data[9 * cols + 6] = -40; // a second one
   data[5 * cols + 0] = -95; // below the mask
-  const mask = { points: [{ f: 1000 - 40, db: -70 }, { f: 1000 + 40, db: -70 }], binHz: 10 };
+  const mask = { points: [{ f: 1000 - 40, db: -70 }, { f: 1000 + 40, db: -70 }], binHz: 10, basis: 'peak' };
   const { events } = findEvents(data, plan, 1000, mask);
   assert.strictEqual(events.length, 2);
   assert.deepStrictEqual([events[0].t0, events[0].t1, events[0].f0, events[0].f1], [0.1, 0.5, 980, 1000]);
@@ -84,7 +84,7 @@ test('validateMask names the problem', () => {
 
 test('findEvents: minCells drops single-cell specks; nothing above the mask gives no events', () => {
   const plan = { rows: 4, outCols: 4, binHz: 10, colHz: 10, freqLo: -20, t0: 0, t1: 4 };
-  const mask = { points: [{ f: -20, db: -70 }, { f: 20, db: -70 }], binHz: 10 };
+  const mask = { points: [{ f: -20, db: -70 }, { f: 20, db: -70 }], binHz: 10, basis: 'peak' };
   const data = new Float32Array(16).fill(-100);
   assert.deepStrictEqual(findEvents(data, plan, 0, mask).events, []);
   data[5] = -10;
@@ -103,15 +103,36 @@ test('findEvents: a flat (mean-based) mask is raised to where noise peaks in the
   // a burst 15 dB over the noise mean, 20 columns x 50 rows
   for (let r = 200; r < 250; r++) for (let c = 100; c < 120; c++) data[r * cols + c] = -80 + 15 + 10 * Math.log10(-Math.log(rnd()) + 0.3);
   const flat = { points: [{ f: -2000, db: -74 }, { f: 2000, db: -74 }], binHz: 10 }; // the mean + 6 dB
-  const plain = findEvents(data, plan, 0, flat);
+  const plain = findEvents(data, plan, 0, { ...flat, basis: 'peak' }); // as if a peak line
   assert.ok(plain.total > 300, `as a peak line, noise floods it: ${plain.total}`);
   assert.strictEqual(plain.raisedDb, 0);
   const r = findEvents(data, plan, 0, { ...flat, basis: 'mean' });
-  assert.ok(Math.abs(r.raisedDb - noisePeakDb(rows * cols, 1)) < 1e-12 && r.raisedDb > 10 && r.raisedDb < 12, `${r.raisedDb}`);
+  assert.ok(r.raisedDb > 8 && r.raisedDb < 11, `${r.raisedDb}`);
   assert.strictEqual(r.total, 1, `only the burst: ${JSON.stringify(r.events.map((e) => [e.t0, e.f0, e.cells]))}`);
   assert.deepStrictEqual([r.events[0].t0, r.events[0].f0 >= -1000 && r.events[0].f1 <= -780], [0.4, true]);
   // more frames or pooled bins per cell: noise peaks higher, the raise with it
   assert.ok(noisePeakDb(1e6, 64) > noisePeakDb(1e6, 1) + 1);
+  // about one noise event a scan, whatever its size and cells: pure noise against flat lines, raised
+  for (const [R, C, per] of [[300, 300, 1], [1000, 1000, 1], [400, 400, 16]]) {
+    let events = 0;
+    for (let trial = 0; trial < 3; trial++) {
+      const d = new Float32Array(R * C);
+      for (let k = 0; k < d.length; k++) { let m = 0; for (let j = 0; j < per; j++) m = Math.max(m, -Math.log(rnd())); d[k] = -80 + 10 * Math.log10(m); }
+      events += findEvents(d, { rows: R, outCols: C, binHz: 10, colHz: 10, freqLo: -5 * C, t0: 0, t1: R * 1e-3, frames: per, pool: 1 }, 0,
+        { points: [{ f: -5 * C, db: -80 }, { f: 5 * C, db: -80 }], binHz: 10, basis: 'mean' }).total; // margin 0
+    }
+    assert.ok(events <= 6, `${R} x ${C}, ${per} per cell: ${events} noise events in 3 scans`);
+  }
+});
+
+test('basisOf: Flat masks (and two-point level ones saved before basis) are mean-based; learned ones peak', () => {
+  const { basisOf } = require('../src/dsp/mask');
+  const two = [{ f: 0, db: -70 }, { f: 1, db: -70 }];
+  assert.strictEqual(basisOf({ points: two }), 'mean');
+  assert.strictEqual(basisOf({ points: two, basis: 'peak' }), 'peak');
+  assert.strictEqual(basisOf({ points: [{ f: 0, db: -70 }, { f: 1, db: -69 }] }), 'peak');
+  assert.strictEqual(basisOf({ points: [...two, { f: 2, db: -70 }] }), 'peak');
+  assert.strictEqual(basisOf({ points: [...two, { f: 2, db: -60 }], basis: 'mean' }), 'mean'); // a Flat one edited
 });
 
 test('findEvents: cells within 3 columns and 10 ms (2 to 64 rows) join one event', () => {
@@ -119,7 +140,7 @@ test('findEvents: cells within 3 columns and 10 ms (2 to 64 rows) join one event
     const plan = { rows, outCols: cols, binHz: 10, colHz: 10, freqLo: -200, t0: 0, t1 };
     const data = new Float32Array(rows * cols).fill(-100);
     for (const [r, c] of cells) { data[r * cols + c] = -50; data[r * cols + c + 1] = -50; } // pairs: minCells 2
-    return findEvents(data, plan, 0, { points: [{ f: -200, db: -70 }, { f: 200, db: -70 }], binHz: 10 }).events.length;
+    return findEvents(data, plan, 0, { points: [{ f: -200, db: -70 }, { f: 200, db: -70 }], binHz: 10, basis: 'peak' }).events.length;
   };
   // across: 3 columns apart joins (cols 5-6 and 9-10: a gap of 2 empty columns), 4 does not
   assert.strictEqual(ev([[5, 5], [5, 9]], 100, 0.1), 1);
@@ -164,7 +185,14 @@ test('Find new energy on the README example: Flat and a learned mask give about 
     for (let r = 0; r < p.rows; r++) for (let c = 0; c < p.outCols; c++) avg[c] += 10 ** (mean[r * p.outCols + c] / 10);
     const level = Array.from(avg, (v) => 10 * Math.log10(v / p.rows)).sort((a, b) => a - b)[p.outCols >> 1] + 6;
     const flat = scan({ points: [{ f: fc - fs_ / 2, db: level }, { f: fc + fs_ / 2, db: level }], binHz: p.binHz, basis: 'mean' });
-    assert.ok(flat.total <= 15, `Flat: ${flat.total} events`);
+    assert.ok(flat.total <= 30, `Flat: ${flat.total} events`);
+    // none is noise alone: every event lies over one of the signals
+    const signals = synth.EXAMPLE.signals.map((x) => sig(x.type));
+    for (const e of flat.events) assert.ok(signals.some((s) => over([e], s).length), `a noise event: ${JSON.stringify([e.t0, e.t1, e.f0 - fc, e.f1 - fc])}`);
+    assert.ok(over(flat.events, sig('noise')).length >= 1, 'the 10 dB noise burst, at least in part');
+    // a flat mask saved before masks had a basis is read as one
+    const legacy = scan({ points: [{ f: fc - fs_ / 2, db: level }, { f: fc + fs_ / 2, db: level }], binHz: p.binHz });
+    assert.deepStrictEqual([legacy.total, legacy.raisedDb], [flat.total, flat.raisedDb]);
     for (const type of ['tone', 'psk', 'qam', 'ook', 'chirp']) assert.strictEqual(over(flat.events, sig(type)).filter((e) => e.cells > 20).length, 1, `Flat, ${type}`);
     // learned from a quiet 5-85 ms stretch
     const q = planView(view, { t0: 0.005, t1: 0.085, f0: -fs_ / 2, f1: fs_ / 2, rows: 600, cols: 1400, fftSize: 'auto', window: 'hann', detail: 'auto' }, 65536);
