@@ -213,7 +213,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
   - *Edit*: drag points, click to add one, right- or Alt-click to delete.
   - The mask is saved with the recording's markers and bands.
   - *Occupancy* (with a mask) plots, in green on a 0–100 % scale, the share of the visible waterfall rows in which each
-    frequency is above the mask: a channel's duty cycle, with its mean over the mask's span.
+    frequency is above the mask: a channel's duty cycle, with its mean over the mask's span. Against a flat mask it is
+    raised, like a scan's, to where noise reaches in one row in a thousand for what the rows hold (one frame or an average
+    of many; the mean or the per-bin peak), so noise alone reads about 0 %.
   - **Find new energy** scans the whole recording over the mask's span:
     - Every sample is used, at the mask's bin width, with each row the per-bin peak of its frames.
     - Cells above the mask are joined into events when within 3 columns and 10 ms (at least 2 rows, at most 64) of each

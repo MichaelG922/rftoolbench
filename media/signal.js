@@ -625,6 +625,22 @@
     return { hist, levels, cols, rows: counted, max };
   }
 
+  /** How far over its mean noise must be for a spectrogram cell to exceed it with chance q, in dB. A cell is the mean ('mean')
+   *  or the most ('peak') over `frames` frames of the most over `pool` adjacent bins; a bin's power is exponential about the
+   *  mean. Peak: the most of frames x pool exponentials, exactly. Mean: the frame value (the most of pool: mean H_pool, variance
+   *  sum 1/i^2) averaged over frames, as a gamma of the same mean and variance (Wilson-Hilferty), which is exact for pool 1. */
+  function noiseQuantileDb(frames, pool, mode, q = 1e-3) {
+    const k = Math.max(1, Math.round(frames) || 1), p = Math.max(1, Math.round(pool) || 1);
+    if (mode === 'peak') return 10 * Math.log10(-Math.log(1 - Math.pow(1 - q, 1 / (k * p))));
+    let mu = 0, v = 0;
+    for (let i = 1; i <= p; i++) { mu += 1 / i; v += 1 / (i * i); }
+    const shape = (mu * mu * k) / v, nu = 2 * shape; // the mean of k: gamma(shape, mu / shape) = chi-square(nu) x mu / nu
+    // z for upper tail q (Acklam-free: a rational approximation good to 1e-3 for q in 1e-6..0.5)
+    const t = Math.sqrt(-2 * Math.log(q)), z = t - (2.515517 + 0.802853 * t + 0.010328 * t * t) / (1 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t);
+    const a = 2 / (9 * nu), chi = nu * Math.pow(Math.max(0, 1 - a + z * Math.sqrt(a)), 3);
+    return 10 * Math.log10((chi / nu) * mu);
+  }
+
   /** Occupancy: the fraction of rows in which each column is above threshold(c) (dB; Infinity = not tested -> NaN).
    *  -> Float32Array(cols) of 0..1. */
   function occupancy(data, rows, cols, threshold, rowOk = () => true) {
@@ -793,5 +809,5 @@
     return { alphas, coh, dAlpha, frames: P, peak };
   }
 
-  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, modulationTones, symbolPhase, eye, ccdf, persistence, occupancy, audioPost, estimatePeriod, fold, cyclicProfile, KINDS };
+  root.SignalMath = { fft, derived, lineSpectrum, estimateSymbolRate, modulationTones, symbolPhase, eye, ccdf, persistence, occupancy, noiseQuantileDb, audioPost, estimatePeriod, fold, cyclicProfile, KINDS };
 })(typeof window !== 'undefined' ? window : globalThis);

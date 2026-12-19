@@ -423,3 +423,25 @@ test('symbol rate: a signal beside a weaker one is still found; the estimate sta
   assert.ok(b && Math.abs(b.rate - 4800) / 4800 < 0.01, JSON.stringify(b));
   assert.ok(Date.now() - t < 8000, `took ${Date.now() - t} ms`);
 });
+
+// #19: the level noise reaches in one spectrogram cell in a thousand, for mean and peak cells of frames x pooled bins
+test('noiseQuantileDb: noise exceeds it in about 0.1 % of cells (Monte Carlo)', () => {
+  let seed = 11;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return (seed + 0.5) / 2 ** 32; };
+  for (const [k, p, mode] of [[1, 1, 'mean'], [8, 1, 'mean'], [64, 1, 'mean'], [1, 4, 'mean'], [16, 4, 'mean'], [1, 1, 'peak'], [32, 2, 'peak']]) {
+    const x = 10 ** (S.noiseQuantileDb(k, p, mode) / 10), N = 60000;
+    let over = 0;
+    for (let n = 0; n < N; n++) {
+      let acc = 0;
+      for (let f = 0; f < k; f++) {
+        let m = 0;
+        for (let j = 0; j < p; j++) m = Math.max(m, -Math.log(rnd()));
+        acc = mode === 'peak' ? Math.max(acc, m) : acc + m / k;
+      }
+      if (acc > x) over++;
+    }
+    assert.ok(over / N > 0.0003 && over / N < 0.003, `${k} frames, ${p} pooled, ${mode}: ${over / N}`);
+  }
+  assert.ok(S.noiseQuantileDb(64, 1, 'mean') < S.noiseQuantileDb(1, 1, 'mean') - 5, 'averaging narrows the noise');
+  assert.ok(S.noiseQuantileDb(64, 1, 'peak') > S.noiseQuantileDb(1, 1, 'peak') + 1.5, 'the most of many reaches higher');
+});

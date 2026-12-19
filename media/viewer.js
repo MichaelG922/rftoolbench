@@ -647,7 +647,11 @@
   function drawOccupancy(c, w, h, dpr) {
     const im = cur && cur.count ? cur : prev;
     if (!im || !im.count) return;
-    const p = im.plan, shift = 10 * Math.log10(p.binHz / mask.binHz), fLo = mask.points[0].f, fHi = mask.points[mask.points.length - 1].f;
+    const p = im.plan;
+    // a Flat (mean-based) mask: raised to where noise reaches in one row in a thousand, for what the rows hold (#19): as the
+    // scan raises it, the margin is then over the noise's own spread
+    const raise = mask.basis === 'mean' ? SignalMath.noiseQuantileDb(p.frames, p.pool, ui.rowmode === 'peak' ? 'peak' : 'mean') : 0;
+    const shift = 10 * Math.log10(p.binHz / mask.binHz) + raise, fLo = mask.points[0].f, fHi = mask.points[mask.points.length - 1].f;
     const thr = (col) => { const f = absFreq(p.freqLo + (col + 0.5) * p.colHz); return f < fLo || f > fHi ? Infinity : maskAt(mask.points, f) + shift; };
     const key = `${im.viewId}:${im.count}:${ui.rowmode}:${JSON.stringify(mask)}`;
     if (occCache.key !== key) {

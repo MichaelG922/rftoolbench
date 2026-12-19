@@ -140,3 +140,29 @@ test('viewer in a browser: Flat then Find new energy lists the signals, not the 
     assert.deepStrictEqual(page.errors, []);
   } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #19: a Flat mask is set against the averaged trace, but Occupancy compared rows of single frames, or of per-bin peaks, with
+// it: noise alone came out a few per cent (or, with peak rows, far more) occupied
+test('viewer in a browser: Occupancy against a Flat mask is about 0 % for noise alone, in both row modes', { skip, timeout: 120000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rftb-ui-'));
+  const base = path.join(dir, 'noise');
+  synth.writeRecording({ sample_rate: 1e6, duration: 0.5, seed: 2, noise_dbfs: -50, center_frequency: 100e6, signals: [] }, base);
+  const v = await open(`${base}.sigmf-meta`);
+  try {
+    const { page } = v;
+    await page.eval(`document.getElementById('maskflat').click()`);
+    await until(() => page.eval(`!document.getElementById('occupancy').disabled`), { what: 'the mask' });
+    await page.eval(`document.getElementById('occupancy').click()`);
+    const share = async () => {
+      const t = await until(() => page.eval(`(() => { const c = (window.__text.spec || []).find((x) => /^Occupancy above the mask · mean/.test(x.text)); return c && c.text; })()`), { what: 'the occupancy caption' });
+      return +t.match(/mean ([\d.]+) %/)[1];
+    };
+    const mean = await share();
+    await page.eval(`(() => { const s = document.getElementById('rowmode'); s.value = 'peak'; s.dispatchEvent(new Event('change')); })()`);
+    await until(async () => (await page.eval(`(window.__text.spec || []).length`)) > 0 && (await share()) !== null, { what: 'a redraw' });
+    await new Promise((r) => setTimeout(r, 500));
+    const peak = await share();
+    assert.ok(mean <= 0.5 && peak <= 0.5, `noise only: ${mean} % (mean rows), ${peak} % (peak rows)`);
+    assert.deepStrictEqual(page.errors, []);
+  } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
