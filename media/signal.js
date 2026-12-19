@@ -229,7 +229,10 @@
     // the signal's width: its band, or the box when it fills that (or nothing in it stands out: as flat as the box)
     // (filling the box, or nothing standing out: the band holding 99 % of the box's power. Not the box itself: a slow FSK at
     // high SNR fills a box with its skirts, which hold next to none of its power)
-    const width = band ? band.width : (found1 === FILLS || found1 === null) && iq.bandwidth > 0 ? Math.min(iq.bandwidth, occupiedWidth(iq)) : null;
+    // A measured band is no wider than the 99 % one either: at high SNR the skirts of rectangular FSK stand over the noise far
+    // out (512 baud at +-4.5 kHz measured 32 kHz, against 12.7 kHz for 99 % of its power). The 99 % band runs wide when noise
+    // holds much of the box's power, the measured one when the skirts do: the narrower of the two. (#18)
+    const width = band ? Math.min(band.width, occupiedWidth(iq)) : (found1 === FILLS || found1 === null) && iq.bandwidth > 0 ? Math.min(iq.bandwidth, occupiedWidth(iq)) : null;
     const iq2 = upsample2(narrowToSignal(iq, band));
     // a symbol rate is at most the signal's width (with room: a measured width runs short at low SNR), and at most the box's
     // (without one given, 80 % of the rate: the window's rate is a little over its box's width). Never the rate itself: the

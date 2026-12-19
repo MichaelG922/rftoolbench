@@ -446,3 +446,37 @@ test('noiseQuantileDb: noise exceeds it in about 0.1 % of cells (Monte Carlo)', 
   for (const p of [1, 64, 176]) assert.strictEqual(S.noiseQuantileDb(1, p, 'mean'), S.noiseQuantileDb(1, p, 'peak'), 'one frame: its mean is its most');
   assert.ok(S.noiseQuantileDb(64, 1, 'peak') > S.noiseQuantileDb(1, 1, 'peak') + 1.5, 'the most of many reaches higher');
 });
+
+// #18: slow FSK at high SNR in a wide box lost its rate: its skirts, standing over the noise far out, made the measured band
+// 2-3 times its real width, and the width rule (no rate under 1/50 of the signal's width) dropped the true rate
+test('symbol rate: slow FSK in a box far wider than it keeps its rate (#18)', { timeout: 120000 }, () => {
+  const formats = require('../src/iq/formats');
+  const { SampleReader } = require('../src/iq/reader');
+  const { timeDomain } = require('../src/dsp/analysis');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'rftb-18-'));
+  const FS = 250e3, N = 250000;
+  let seed = 5;
+  const U = () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const G = () => Math.sqrt(-2 * Math.log(U() + 1e-12)) * Math.cos(2 * Math.PI * U());
+  try {
+    // rectangular, phase-continuous 2-FSK, random bits; SNR over the whole 250 kHz
+    for (const [rate, dev, snr, boxHz] of [[512, 4500, 35, 100e3], [512, 4500, 45, 200e3], [600, 4500, 35, 100e3], [300, 4000, 25, 50e3], [300, 4000, 45, 200e3]]) {
+      const sps = FS / rate, bits = Array.from({ length: Math.ceil(N / sps) + 1 }, () => (U() < 0.5 ? -1 : 1));
+      const buf = new Float32Array(2 * N), sd = 10 ** (-snr / 20) / Math.SQRT2;
+      let ph = 0;
+      for (let k = 0; k < N; k++) {
+        ph += (2 * Math.PI * dev * bits[Math.floor(k / sps)]) / FS;
+        buf[2 * k] = 0.3 * (Math.cos(ph) + sd * G()); buf[2 * k + 1] = 0.3 * (Math.sin(ph) + sd * G());
+      }
+      const base = path.join(dir, `f${rate}-${snr}-${boxHz}`);
+      fs.writeFileSync(`${base}.sigmf-data`, Buffer.from(buf.buffer));
+      fs.writeFileSync(`${base}.sigmf-meta`, JSON.stringify({ global: { 'core:datatype': 'cf32_le', 'core:sample_rate': FS, 'core:version': '1.0.0' }, captures: [{ 'core:sample_start': 0, 'core:frequency': 0 }], annotations: [] }));
+      const desc = formats.describe(`${base}.sigmf-meta`), reader = new SampleReader(formats.workerView(desc));
+      try {
+        const { iq } = timeDomain(reader, desc, { t0: 0, t1: 1, f0: -boxHz / 2, f1: boxHz / 2 });
+        const e = S.estimateSymbolRate(iq);
+        assert.ok(e && Math.abs(e.rate / rate - 1) < 0.01, `${rate} baud +-${dev} Hz, SNR ${snr} dB, ${boxHz / 1e3} kHz box: ${e && e.rate}`);
+      } finally { reader.close(); }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

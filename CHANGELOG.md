@@ -62,8 +62,11 @@
   family (a 1010 preamble) is no tone.
   Accuracy on digital signals is unchanged (`tools/symrate-sweep.js`); on synthetic NBFM / WFM / AM, false rates fall from
   43 of 70 boxes to 23; on a real broadcast FM capture (`sample/`), from 363 of 462 boxes to 14. Still given: a two-tone
-  SSB test's beat note (700 + 1900 Hz gives 1200). Slow FSK in a box over 300 times its rate may now give none. The check
-  costs some 50 ms more per estimate.
+  SSB test's beat note (700 + 1900 Hz gives 1200). The check costs some 50 ms more per estimate. The signal's width is the
+  narrower of its measured band and the band holding 99 % of its power: slow FSK at high SNR in a wide box (512 baud in
+  100-200 kHz) stood its skirts over the noise far out and lost its rate. The cost: some analog signals in a wide box at high
+  SNR, which the measured width had ruled out, now give a rate (FM voice or a test tone in 50-200 kHz, AM voice at 40 dB in
+  100 kHz: about 15 of 776 synthetic cases). (#18)
 - **Extraction at an output rate under the selection's bandwidth:** the picker offered 48 / 96 ksps for a 295 kHz signal
   without a word. Such rates now come last, marked as cutting the selection, and the file's description says only the
   middle was kept.
