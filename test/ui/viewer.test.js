@@ -122,3 +122,21 @@ test('viewer in a browser: the selection panel moves off the selection', { skip,
     assert.deepStrictEqual(page.errors, []);
   } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #14: Flat then Find new energy flooded the list with noise; now about one event per signal, with the raise shown
+test('viewer in a browser: Flat then Find new energy lists the signals, not the noise', { skip, timeout: 120000 }, async () => {
+  const { dir, meta } = fixture();
+  const v = await open(meta);
+  try {
+    const { page } = v;
+    await page.eval(`document.getElementById('maskflat').click()`);
+    await until(() => page.eval(`!document.getElementById('maskscan').disabled`), { what: 'the mask' });
+    await page.eval(`document.getElementById('maskscan').click()`);
+    const info = await until(() => page.eval(`(() => { const t = document.getElementById('maskinfo').textContent; return / events? in /.test(t) && t; })()`), { what: 'the scan', timeout: 60000 });
+    const n = +info.match(/^(\d+) event/)[1];
+    assert.ok(n >= 7 && n <= 30, info);
+    assert.match(info, /flat line raised \d+\.\d dB to the noise's peaks/);
+    assert.match(await page.eval(`document.getElementById('eventtitle').textContent`), new RegExp(`New energy: ${n} event`));
+    assert.deepStrictEqual(page.errors, []);
+  } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
