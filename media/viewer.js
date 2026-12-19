@@ -671,7 +671,7 @@
     }
     c.strokeStyle = '#3ddc84'; c.lineWidth = 1.25 * dpr; c.stroke();
     c.fillStyle = '#3ddc84'; c.font = `${10 * dpr}px ${fontFamily()}`; c.textBaseline = 'top';
-    caption(c, `Occupancy above the mask${cnt ? ` · mean ${(100 * sum / cnt).toFixed(1)} % over its span` : ''}`, 'left', dpr);
+    caption(c, `Occupancy above the mask${cnt ? ` · mean ${(100 * sum / cnt).toFixed(1)} % over its span` : ''}${raise > 0 ? ` · cut ${raise.toFixed(1)} dB over the flat line` : ''}`, 'left', dpr);
     c.textBaseline = 'top'; c.textAlign = 'right';
     // (100 % only where it belongs: not when captions on the right take its place)
     for (const v of [0, 0.5, 1]) if (v < 1 || yOf(1) >= captionY.right) c.fillText(`${v * 100}%`, w - 6 * dpr, v === 1 ? yOf(1) : yOf(v) - 11 * dpr);
@@ -1465,7 +1465,10 @@
   function flatMask() {
     const p = spec.plan, tr = primaryTrace();
     if (!p || !tr) return;
-    const sorted = Float32Array.from(tr).sort(), level = sorted[sorted.length >> 1] + margin();
+    // (a trace whose columns are each the most of several bins sits that much over a bin's mean: H_pool, as noise goes)
+    let hp = 0;
+    for (let i = 1; i <= (p.pool || 1); i++) hp += 1 / i;
+    const sorted = Float32Array.from(tr).sort(), level = sorted[sorted.length >> 1] - 10 * Math.log10(hp) + margin();
     setMask({ points: [{ f: absFreq(view.f0), db: level }, { f: absFreq(view.f1), db: level }], binHz: p.binHz, basis: 'mean' });
   }
   function startScan() {

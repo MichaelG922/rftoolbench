@@ -443,5 +443,6 @@ test('noiseQuantileDb: noise exceeds it in about 0.1 % of cells (Monte Carlo)', 
     assert.ok(over / N > 0.0003 && over / N < 0.003, `${k} frames, ${p} pooled, ${mode}: ${over / N}`);
   }
   assert.ok(S.noiseQuantileDb(64, 1, 'mean') < S.noiseQuantileDb(1, 1, 'mean') - 5, 'averaging narrows the noise');
+  for (const p of [1, 64, 176]) assert.strictEqual(S.noiseQuantileDb(1, p, 'mean'), S.noiseQuantileDb(1, p, 'peak'), 'one frame: its mean is its most');
   assert.ok(S.noiseQuantileDb(64, 1, 'peak') > S.noiseQuantileDb(1, 1, 'peak') + 1.5, 'the most of many reaches higher');
 });

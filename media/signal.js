@@ -628,10 +628,12 @@
   /** How far over its mean noise must be for a spectrogram cell to exceed it with chance q, in dB. A cell is the mean ('mean')
    *  or the most ('peak') over `frames` frames of the most over `pool` adjacent bins; a bin's power is exponential about the
    *  mean. Peak: the most of frames x pool exponentials, exactly. Mean: the frame value (the most of pool: mean H_pool, variance
-   *  sum 1/i^2) averaged over frames, as a gamma of the same mean and variance (Wilson-Hilferty), which is exact for pool 1. */
+   *  sum 1/i^2) averaged over frames, as a gamma of the same mean and variance (Wilson-Hilferty), which is exact for pool 1 and
+   *  a little light-tailed for few frames of many pooled bins (q up to 3x at 4 frames of 64). */
   function noiseQuantileDb(frames, pool, mode, q = 1e-3) {
     const k = Math.max(1, Math.round(frames) || 1), p = Math.max(1, Math.round(pool) || 1);
-    if (mode === 'peak') return 10 * Math.log10(-Math.log(1 - Math.pow(1 - q, 1 / (k * p))));
+    // (one frame: its mean is its most, exactly)
+    if (mode === 'peak' || k === 1) return 10 * Math.log10(-Math.log(1 - Math.pow(1 - q, 1 / (k * p))));
     let mu = 0, v = 0;
     for (let i = 1; i <= p; i++) { mu += 1 / i; v += 1 / (i * i); }
     const shape = (mu * mu * k) / v, nu = 2 * shape; // the mean of k: gamma(shape, mu / shape) = chi-square(nu) x mu / nu

@@ -5,7 +5,8 @@
 ### Fixed
 - **Occupancy against a Flat mask:** noise alone read 8.5 % occupied (a pure-noise recording, at the default margin): the
   line is set against the averaged trace, but rows hold single frames or per-bin peaks. It is now raised to where noise
-  reaches in one row in a thousand for the rows' statistic: under 0.5 %, in either row mode. (#19)
+  reaches in one cell in a thousand for the rows' statistic (given in the caption): about 0.1-0.4 %, in either row mode.
+  A Flat set at a large FFT (columns pooling several bins) no longer counts the pooling twice. (#19)
 - **Text over text in the viewer:** candidates that start at the same corner (nested detector output) drew their labels on
   top of each other, and over SigMF annotation labels; the occupancy caption sat on the band bars. Labels on the waterfall
   now take the first free line in their box (left out when none is free; the selected box's always shows), and the
