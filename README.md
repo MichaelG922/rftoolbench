@@ -4,6 +4,38 @@ RF analysis inside VS Code. Open an IQ recording and get a zoomable, full-resolu
 through time. Measure signals, mark them, mask the spectrum to find new energy, overlay boxes from your own detector, and
 extract any time × frequency box to a narrowband SigMF file. Everything runs inside the extension: no Python, no external tools.
 
+![The waterfall and spectrum of a 1 Msps test recording, with its SigMF annotations drawn as boxes](marketplace-media/01-waterfall-annotations.jpg)
+
+## Screenshots
+
+**Zoom, pan and play back:** the mouse wheel zooms time, Ctrl + wheel zooms frequency, Shift + wheel pans, and playback
+follows through the recording.
+
+![Zooming into a 16QAM burst, panning in frequency and playing it back](marketplace-media/rftoolbench-explore-zoom-playback.gif)
+
+**Measure a box, then look inside it:** drag a box for channel power, C/N, occupied bandwidth and peak. *Time / IQ* then
+shows its band power, I/Q, constellation, eye diagram, line spectrum, cyclic spectrum and CCDF, with a symbol-rate estimate.
+
+![Selecting a QPSK burst, reading its measurements and stepping through the Time / IQ views](marketplace-media/rftoolbench-select-measure-time-iq.gif)
+
+**Find new energy:** a *Flat* mask (or one learned from a quiet stretch), then *Find new energy* lists each signal once,
+and *Occupancy* shows how much of each frequency rises above the mask.
+
+![Setting a Flat mask, running Find new energy and turning on Occupancy](marketplace-media/rftoolbench-flat-mask-new-energy-occupancy.gif)
+
+| | |
+|---|---|
+| ![Box measurements: centre, bandwidth, channel power, C/N, occupied bandwidth](marketplace-media/02-box-measurements.jpg) | ![Time / IQ of a QPSK burst: band power, I/Q and constellation, at 50 kBd](marketplace-media/03-time-iq-qpsk-constellation.jpg) |
+| **Measurements** for any box you drag | **Time / IQ** of a QPSK burst: 50 kBd found from the envelope |
+| ![Time / IQ of a 16QAM burst at 25 kBd](marketplace-media/04-time-iq-16qam.jpg) | ![Eye diagram, line spectrum, cyclic spectrum and CCDF of a 16QAM burst](marketplace-media/08-analysis-views-eye-lines-cyclic-ccdf.jpg) |
+| **16QAM** at 25 kBd | **Eye, line spectrum, cyclic spectrum, CCDF** |
+| ![A broadcast FM station with persistence and max hold on the spectrum](marketplace-media/05-fm-persistence-maxhold.jpg) | ![Flat mask, Find new energy and Occupancy on the test recording](marketplace-media/06-mask-new-energy.jpg) |
+| **Persistence and max hold** on a real broadcast FM capture | **Find new energy**: one event per signal, the raised mask line dashed |
+| ![Two overlapping candidates from a detector, their labels stacked](marketplace-media/09-candidates-stacked-labels.jpg) | ![The selection panel moved to the opposite corner, clear of the selected burst](marketplace-media/10-selection-panel-moves-off-selection.jpg) |
+| **Candidates** from your own detector, overlapping ones labelled on separate lines | The **selection panel** keeps clear of the box it describes |
+| ![Symbol-rate notes: a two-tone test marked as possibly two beating tones; a 1200 Bd FSK burst found cleanly](marketplace-media/11-symbol-rate-hints.jpg) | ![Keyboard and mouse shortcuts](marketplace-media/07-shortcuts.jpg) |
+| **Symbol-rate estimates** say when a rate may be something else (here, two beating tones) | **Shortcuts**: press `?` in the viewer |
+
 ## Opening recordings
 
 Open a recording from the Explorer:
