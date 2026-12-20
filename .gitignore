@@ -4,3 +4,5 @@ node_modules/
 __pycache__/
 *.pyc
 sample/*
+marketplace-media/hires/
+marketplace-media/*.mp4
