@@ -177,3 +177,42 @@ test('viewer in a browser: Occupancy against a Flat mask is about 0 % for noise 
     assert.deepStrictEqual(page.errors, []);
   } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #21: an FSK rate came from |Δf|, but the line spectrum opened on |x|², which can show another, louder-looking line
+test('viewer in a browser: the line spectrum opens on the transform the symbol rate came from, until one is picked', { skip, timeout: 120000 }, async () => {
+  const { dir, meta } = fixture();
+  const v = await open(meta);
+  try {
+    const { page } = v;
+    const r = await page.eval(`(() => { const b = document.getElementById('overlay').getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height }; })()`);
+    const at = (f, t) => [r.x + ((f + 500e3) / 1e6) * r.w, r.y + t * r.h];
+    const box = async ([f0, t0, f1, t1]) => { // a new box, its Time / IQ window open on the line spectrum, the rate estimated
+      // (the Time / IQ window, closed first, lies over the waterfall)
+      await page.eval(`(() => { if (!document.getElementById('tdpanel').hidden) document.getElementById('tdclose').click(); const p = document.getElementById('selpanel'); if (!p.hidden) document.getElementById('selclear').click(); })()`);
+      const from = at(f0, t0), to = at(f1, t1);
+      await page.mouse('mouseMoved', ...from, { button: 'none' });
+      await page.mouse('mousePressed', ...from);
+      for (let k = 1; k <= 8; k++) await page.mouse('mouseMoved', from[0] + ((to[0] - from[0]) * k) / 8, from[1] + ((to[1] - from[1]) * k) / 8);
+      await page.mouse('mouseReleased', ...to);
+      await until(() => page.eval(`!document.getElementById('selpanel').hidden`), { what: 'the selection panel' });
+      await page.eval(`(() => { document.getElementById('tdbaudnote').textContent = ''; document.getElementById('seltd').click(); })()`);
+      await page.eval(`(() => { const s = document.getElementById('tdright'); s.value = 'lines'; s.dispatchEvent(new Event('change')); })()`);
+      const baud = await until(() => page.eval(`(() => { const t = document.getElementById('tdbaudnote').textContent; return / Bd from /.test(t) && t; })()`), { what: 'the symbol rate', timeout: 30000 });
+      const note = await until(() => page.eval(`(() => { const t = document.getElementById('tdrightnote').textContent; return /^line at /.test(t) && t; })()`), { what: 'the line spectrum' });
+      return { baud, note, lines: await page.eval(`document.getElementById('tdlines').value`) };
+    };
+    const FSK = [-120e3, 0.52, -80e3, 0.68], QPSK = [60e3, 0.15, 140e3, 0.35]; // the example's 10 kBd 2FSK and 50 kBd QPSK
+    let s = await box(FSK);
+    assert.match(s.baud, /^≈ 1\d{4}\.?\d* Bd from the frequency transitions/, s.baud);
+    assert.strictEqual(s.lines, 'fsk');
+    assert.match(s.note, /^line at (9\.9\d*|10\.0\d*) kHz/, s.note); // the line the rate came from
+    s = await box(QPSK);
+    assert.match(s.baud, /from the power envelope/, s.baud);
+    assert.strictEqual(s.lines, 'env');
+    // picked by hand: kept for the next box
+    await page.eval(`(() => { const s = document.getElementById('tdlines'); s.value = 'x4'; s.dispatchEvent(new Event('change')); })()`);
+    s = await box(FSK);
+    assert.strictEqual(s.lines, 'x4');
+    assert.deepStrictEqual(page.errors, []);
+  } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

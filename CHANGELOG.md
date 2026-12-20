@@ -17,6 +17,11 @@
   checks boxes dragged up and to the left. `npm run test:ui` runs the browser tests. (#20)
 
 ### Fixed
+- **Line spectrum on the wrong transform for FSK:** when the symbol rate came from the frequency transitions, the line
+  spectrum still opened on |x|², which can show another, louder-looking line (3.6 kHz at 21 dB beside a 1200 Bd 2FSK
+  rate). It now switches to the transform the estimate used (|Δf| for FSK, |x|² otherwise), until you pick one. A rate
+  found with the DC offset taken out, or no rate, leaves it as it was: the line spectrum is of the I/Q as recorded,
+  where that rate's line may not be. (#21)
 - **Selection panel left over the selection once measured:** the measurements make the panel taller, and it was placed
   again only if the pointer happened to leave the waterfall. A box dragged up and to the left kept the panel over it. It
   is now placed again when the measurements arrive. (#20)

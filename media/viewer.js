@@ -59,7 +59,7 @@
   const meas = { reqId: 0 }; // box measurement in flight
   // time-domain window: the box, its data and derived series, the middle plot's zoom (range) and drag (span), the symbol rate and
   // grid phase, and cached analyses
-  const td = { reqId: 0, data: null, box: null, derived: null, range: null, span: null, baud: 0, baudAuto: false, gridOffset: null, lineCache: {}, ccdf: null, cyclic: null, freqRange: null };
+  const td = { reqId: 0, data: null, box: null, derived: null, range: null, span: null, baud: 0, baudAuto: false, gridOffset: null, lineCache: {}, linesPicked: false, ccdf: null, cyclic: null, freqRange: null };
   let hover = null; // {x, y} CSS px in the waterfall
   let drag = null;
   const dirty = { wf: true, overlay: true, spec: true, axes: true, mini: true, marks: true, td: false };
@@ -1223,6 +1223,10 @@
       (e.pilot ? ' — or broadcast FM\'s 19 kHz stereo pilot' : '') +
       (e.twoTones ? ` — or two tones (${e.twoTones.map((f) => f.toFixed(0)).join(' and ')} Hz from the box centre) beating: a two-tone test, or a 1010 preamble cut to two lines` : '');
     alignSymbols(e.kind === 'fsk' ? 'freq' : 'amp');
+    // (#21) the line spectrum shows the transform the rate came from, so its line is the one in the note: |Δf| for FSK, whose
+    // |x|² can hold another, louder-looking line. Not once the user has picked a transform there, nor for a rate found with the
+    // DC offset taken out: the line spectrum is of the I/Q as recorded, where |Δf| can show half that rate.
+    if (!td.linesPicked && !e.dcRemoved && $('tdlines').value !== e.kind) { $('tdlines').value = e.kind; td.constDrawn = false; dirty.td = true; }
     $('tdgrid').checked = true; // drawn only once zoomed in far enough to see the symbols
   }
 
@@ -1345,7 +1349,7 @@
   });
   $('tdview').addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
   $('tdright').addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
-  $('tdlines').addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
+  $('tdlines').addEventListener('change', () => { td.linesPicked = true; td.constDrawn = false; dirty.td = true; });
   for (const id of ['tdfoldsrc', 'tdperiod']) $(id).addEventListener('change', () => { td.constDrawn = false; dirty.td = true; });
   $('tdgrid').addEventListener('change', () => { dirty.td = true; });
   $('tdestimate').addEventListener('click', () => estimateBaud(false));

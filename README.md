@@ -158,7 +158,9 @@ number of samples opens with a note suggesting the datatype may be wrong.
       sampling instant at 0.5 T and 1.5 T.
     - **Line spectrum:** the spectrum of |x|² or |Δf| (a line at the symbol rate), or of x², x⁴, x⁸ (a clean carrier line
       for BPSK, QPSK, 8PSK respectively, at that multiple of the carrier offset: the order with the clean line is the
-      modulation order).
+      modulation order). It switches to the transform the symbol-rate estimate used, |Δf| for FSK and |x|² otherwise, so
+      its line is the one in the note, until you pick a transform yourself. A rate found with the DC offset taken out,
+      or no rate, leaves it as it was.
     - **Folded:** the box power (whole box) or the amplitude (I/Q window) cut into one-period rows and stacked, so
       what repeats at that period (a beacon, a TDMA frame, a preamble) lines up in a column; a lean means the period is a
       little off. The period is estimated from the autocorrelation, or typed in ms.
