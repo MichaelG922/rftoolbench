@@ -8,6 +8,10 @@
   corrected. (#17)
 
 ### Fixed
+- **Browser test timing out when measurements arrive late:** *the selection panel moves off the selection* waited for the
+  panel to return to its first position, which it never does on a machine where the measurements arrive later and make it
+  taller. It now waits for the measurements, then for two readings in a row that agree, and checks the panel where it
+  finally sits. `npm run test:ui` runs the browser tests. (#20)
 - **Broadcast FM's stereo pilot as a symbol rate:** on a real broadcast FM capture, 6 of 14 boxes still giving a rate gave
   the 19 kHz pilot (18999.5 Hz): its tone in the frequency sits at the rate, which the analog check lets by for BPSK's own
   tone there. A pilot tone standing alone (within 0.15 % of 19 kHz, held to +-2 Hz by the standard; not one of the tones

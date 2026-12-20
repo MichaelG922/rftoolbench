@@ -391,6 +391,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
+    "test:ui": "node --test test/ui/*.test.js",
     "dev": "node tools/devserver.js",
     "package": "python3 tools/package_vsix.py"
   }

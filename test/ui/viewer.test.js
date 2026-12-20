@@ -113,8 +113,12 @@ test('viewer in a browser: the selection panel moves off the selection', { skip,
       const from = at(f0, t0), to = at(f1, t1);
       await page.eval(`(() => { const p = document.getElementById('selpanel'); if (!p.hidden) document.getElementById('selclear').click(); })()`);
       await drag(from, to);
-      const p = await until(covered, { what: 'the selection panel' });
-      await until(async () => { const q = await covered(); return q && q.a.join() === p.a.join(); }, { what: 'the panel to settle' });
+      await until(covered, { what: 'the selection panel' });
+      // (#20) the measurements make the panel taller when they arrive, and it is placed again on the next frame: wait for
+      // them, then for two readings in a row that agree (not for the first reading again, which a slow machine never sees)
+      await until(() => page.eval(`/Channel power/.test(document.getElementById('selmeasure').textContent)`), { what: 'the measurements' });
+      let last = '';
+      await until(async () => { const q = await covered(); const k = q ? q.a.join() : ''; const same = !!q && k === last; last = k; return same; }, { what: 'the panel to settle', every: 250 });
       const [l, t, rr, b] = (await covered()).a;
       const ox = Math.max(0, Math.min(rr, to[0]) - Math.max(l, from[0])), oy = Math.max(0, Math.min(b, to[1]) - Math.max(t, from[1]));
       assert.strictEqual(ox * oy, 0, `the panel (${[l, t, rr, b].map(Math.round)}) covers the selection (${[...from, ...to].map(Math.round)})`);
