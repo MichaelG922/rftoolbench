@@ -5,7 +5,8 @@
       "name": "Run RF Toolbench (Extension Development Host)",
       "type": "extensionHost",
       "request": "launch",
-      "args": ["--extensionDevelopmentPath=${workspaceFolder}", "${workspaceFolder}"]
+      // (#22) not ${workspaceFolder} itself: VS Code won't open a folder already open in another window
+      "args": ["--extensionDevelopmentPath=${workspaceFolder}", "${workspaceFolder}/test/workspace"]
     }
   ]
 }

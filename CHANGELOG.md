@@ -8,6 +8,9 @@
   corrected. (#17)
 
 ### Development
+- **F5 opened the development window with No Folder Opened:** `.vscode/launch.json` asked it to open the checkout, which
+  VS Code won't open while another window has it. It now opens `test/workspace/`, a committed folder whose recordings git
+  ignores. (#22)
 - **Browser test timing out when measurements arrive late:** *the selection panel moves off the selection* waited for the
   panel to return to its first position, which it never does when the measurements arrive later and make it taller. It
   now waits for the measurements, then for two readings in a row (each after two animation frames) that agree. It also

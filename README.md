@@ -667,8 +667,9 @@ local devserver.
 
 If `node` is not on your PATH, a VS Code remote server's bundled one works: `~/.vscode-server/cli/servers/*/server/node`.
 
-To debug: open this folder in VS Code and press F5 (*Run RF Toolbench*). That starts an Extension Development Host; open a
-recording there.
+To debug: open this folder in VS Code and press F5 (*Run RF Toolbench*). That starts an Extension Development Host on
+`test/workspace/` (VS Code won't open this folder in a second window). Put recordings there (git ignores them), or run
+*RF Toolbench: Generate Test Signal* and choose *Create example recipe*, then run it again with that recipe open.
 
 ## Known limitations
 

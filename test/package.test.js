@@ -130,3 +130,22 @@ test('Generate Test Signal: in the explorer menu for *.recipe.json only', () => 
   assert.ok(matches('bursts.recipe.json') && matches('B.RECIPE.JSON'));
   assert.ok(!matches('package.json') && !matches('tsconfig.json') && !matches('x.recipe.json.bak'));
 });
+
+// #22: the development window opened ${workspaceFolder}, which VS Code won't open twice (No Folder Opened)
+test('launch.json: the development host opens a folder of the checkout that exists, not the checkout itself', () => {
+  const launch = JSON.parse(read('.vscode/launch.json').replace(/^\s*\/\/.*$/gm, '')); // (JSONC: whole-line comments)
+  const cfg = launch.configurations.find((c) => c.type === 'extensionHost');
+  assert.ok(cfg, 'an extensionHost configuration');
+  assert.ok(cfg.args.includes('--extensionDevelopmentPath=${workspaceFolder}'));
+  const folders = cfg.args.filter((a) => !a.startsWith('--'));
+  assert.strictEqual(folders.length, 1, `one folder to open: ${folders}`);
+  assert.notStrictEqual(folders[0].replace(/\/+$/, ''), '${workspaceFolder}');
+  const rel = folders[0].replace(/^\$\{workspaceFolder\}\//, '');
+  assert.notStrictEqual(rel, folders[0], 'a folder inside the checkout');
+  assert.ok(fs.statSync(path.join(ROOT, rel)).isDirectory(), `${rel} exists`);
+  // committed, so a fresh clone has it (git ignores the rest of the folder)
+  const { execFileSync } = require('child_process');
+  let tracked;
+  try { tracked = execFileSync('git', ['ls-files', '--', rel], { cwd: ROOT, encoding: 'utf8' }); } catch { return; } // (no git: skip this part)
+  assert.ok(tracked.trim(), `${rel} holds a committed file`);
+});

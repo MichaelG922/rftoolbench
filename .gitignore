@@ -6,3 +6,5 @@ __pycache__/
 sample/*
 marketplace-media/hires/
 marketplace-media/*.mp4
+test/workspace/*
+!test/workspace/README.md
