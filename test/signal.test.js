@@ -619,8 +619,8 @@ test('symbol rate: broadcast FM\'s stereo pilot gives no rate, or one marked as 
 });
 
 // #24: FSK at a whole index (h = 2, 3) in a box a little wider than the signal gave 3 or 4 times its rate from |x|^2 (its tones'
-// lines, turned into |x|^2 ripple by the box filter), its |Δf| line short of standing on its own. Each case below was wrong on
-// most seeds before; it holds on every seed tried.
+// lines, turned into |x|^2 ripple by the box filter), its |Δf| line short of standing on its own. Each FSK case below was
+// wrong on most seeds before; it holds on every seed tried.
 test('symbol rate through the box extraction: whole-index FSK in a box a little wider than it keeps its rate (#24)', () => {
   const os = require('os');
   const synth = require('../src/synth');
@@ -643,6 +643,15 @@ test('symbol rate through the box extraction: whole-index FSK in a box a little 
         const e = box(`${base}.sigmf-meta`, 0.02, 0.27, fc - w, fc + w);
         assert.ok(e && Math.abs(e.rate / rate - 1) < 0.01, `2FSK ${rate} Bd h=${h} ${snr} dB, box ${margin}x, seed ${seed}: ${JSON.stringify(e)}`);
       }
+    }
+    // and PSK cut off-centre by a box whose window is 2 to 2.5 times as wide keeps its rate: |Δf| at the window's own rate
+    // alone folds its lines (QPSK 2400 Bd half a symbol rate off the box centre, 3.8 kHz box at 7812.5 S/s, lost it)
+    for (const seed of [1, 2]) {
+      const recipe = { sample_rate: 250e3, duration: 0.5, seed, noise_dbfs: -50, signals: [{ type: 'psk', order: 4, symbol_rate: 2400, rolloff: 0.35, frequency: 1200, start: 0, duration: 0.5, snr_db: 25 }] };
+      const base = path.join(dir, `q${seed}`);
+      synth.writeRecording(recipe, base);
+      const e = box(`${base}.sigmf-meta`, 0.02, 0.48, -1900, 1900);
+      assert.ok(e && Math.abs(e.rate / 2400 - 1) < 0.01, `QPSK 2400 Bd off-centre, 3.8 kHz box, seed ${seed}: ${JSON.stringify(e)}`);
     }
     // the issue's own case: the README example's 10 kBd 2FSK (+-10 kHz) in a 50 kHz box gave 40 kBd from |x|^2
     const base = path.join(dir, 'example');

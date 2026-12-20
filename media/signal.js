@@ -260,24 +260,30 @@
     // holds much of the box's power, the measured one when the skirts do: the narrower of the two. (#18)
     const width = band ? Math.min(band.width, occupiedWidth(iq)) : (found1 === FILLS || found1 === null) && iq.bandwidth > 0 ? Math.min(iq.bandwidth, occupiedWidth(iq)) : null;
     const iqN = narrowToSignal(iq, band), iq2 = upsample2(iqN);
-    // Δf spans twice the signal's width too, but a window whose rate is already twice its box's (or its narrowed band's)
-    // holds it without folding: doubling it again only oversamples it, and |Δf| between adjacent samples then loses an FSK
-    // line to the frequency's noise. (A box a little wider than the signal, cut to twice the rate, gave 4x the rate from |x|^2
-    // instead. #24)
-    const spanHz = iqN !== iq ? band.width * 1.25 + 2 * band.binHz : iq.bandwidth > 0 ? iq.bandwidth : iq.rate;
-    const fskIn = iq.rate >= 2 * spanHz ? iqN : iq2, input = { env: iq2, fsk: fskIn };
+    // |Δf| at the window's own rate too, when that is already twice its box's: doubling it again oversamples the frequency,
+    // and |Δf| between adjacent samples can then lose an FSK line to its noise (a box a little wider than the signal, cut to
+    // twice the rate, gave 4x the rate from |x|^2 instead). Both are looked at, the better line kept: at the window's own rate
+    // |Δf|'s lines at multiples of the rate fold (it is no linear transform), which can hide PSK's line where the doubled
+    // window shows it. Not for a band narrowed out of a wide box: there the doubled window is what has served. (#24)
+    const fskIn = iqN === iq && iq.bandwidth > 0 && iq.rate >= 2 * iq.bandwidth ? iqN : iq2;
     // a symbol rate is at most the signal's width (with room: a measured width runs short at low SNR), and at most the box's
     // (without one given, 80 % of the rate: the window's rate is a little over its box's width). Never the rate itself: the
     // interpolator leaves a trace of a line there.
     const boxHz = iq.bandwidth > 0 ? Math.min(iq.bandwidth, 0.95 * iq.rate) : 0.8 * iq.rate;
     const maxHz = Math.min(boxHz, band ? 1.5 * band.width + 2 * band.binHz : Infinity);
+    // a spectrum's line, if it qualifies: at least 8 symbols in the window (fewer make a "line" out of the window's own
+    // length), and standing clear or found again in each half of the window
+    const qualifies = (s, x, kind) => s.peak && s.peak.prominence >= minProminence && (n * s.peak.freq) / iq.rate >= 8 && ((!s.peak.fallback && s.peak.prominence >= 15) || repeats(x, kind, s.peak.freq, 2 * maxFft));
     const spectra = {};
     for (const kind of ['env', 'fsk']) {
-      const s = spectra[kind] = lineSpectrum(input[kind], kind, { maxFft: 2 * maxFft, maxHz });
-      // at least 8 symbols in the window: fewer make a "line" out of the window's own length
-      if (s.peak && s.peak.prominence >= minProminence && (n * s.peak.freq) / iq.rate >= 8 && ((!s.peak.fallback && s.peak.prominence >= 15) || repeats(input[kind], kind, s.peak.freq, 2 * maxFft))) {
-        found.push({ rate: s.peak.freq, kind, prominence: s.peak.prominence, fallback: !!s.peak.fallback });
-      }
+      const s = lineSpectrum(iq2, kind, { maxFft: 2 * maxFft, maxHz });
+      let best = qualifies(s, iq2, kind) ? s.peak : null;
+      if (kind === 'fsk' && fskIn !== iq2) {
+        const s1 = spectra.fsk = lineSpectrum(fskIn, kind, { maxFft: 2 * maxFft, maxHz });
+        // the better: a line standing on its own before one picked out of a hump-less spectrum, then the more prominent
+        if (qualifies(s1, fskIn, kind) && (!best || (best.fallback && !s1.peak.fallback) || (!!best.fallback === !!s1.peak.fallback && s1.peak.prominence > best.prominence))) best = s1.peak;
+      } else if (kind === 'fsk') spectra.fsk = s;
+      if (best) found.push({ rate: best.freq, kind, prominence: best.prominence, fallback: !!best.fallback });
     }
     // analog FM (broadcast, with its stereo pilot; tones in its audio) is no symbol stream, but a steady tone in its
     // instantaneous frequency puts lines in |Δf| and, through the box filter, in |x|^2 (at its multiples, and from the audio
@@ -327,11 +333,12 @@
     // the same from |x|^2 alone: FSK at a whole index (h = 1, 2, 3) has lines at its tones, which the box filter turns into
     // |x|^2 lines at 2, 3 or 4 times its rate, while its |Δf| line, at noise a box a little wider than the signal lets in, may
     // fall short of standing on its own. A line in |Δf| at that rate / k, clear of its surroundings and in both halves of the
-    // window, is the rate (the lowest one: |Δf| has lines at its multiples too). (PSK, QAM and OOK put no line in |Δf| under
-    // their rate.) (#24)
+    // window, is the rate: the lowest such line, |Δf| having lines at its multiples too. A lower one standing at least as clear
+    // but not found again in each half leaves it open which is the rate: no change then. (PSK, QAM and OOK put no line in |Δf|
+    // under their rate.) (#24)
     if (pick.kind === 'env' && !found.some((l) => l.kind === 'fsk')) {
       const sf = spectra.fsk, half = Math.max(32, sf.db.length >> 6), ok = (k) => Number.isFinite(sf.db[k]);
-      let sub = null;
+      let sub = null, doubt = -Infinity;
       for (let k = 4; k >= 2 && !sub; k--) {
         const f = pick.rate / k, c = Math.round(f / sf.binHz);
         if ((n * f) / iq.rate < 8 || c < 5 || c >= sf.db.length - 1) continue;
@@ -343,8 +350,9 @@
         const a = sf.db[j - 1], b = sf.db[j], d = sf.db[j + 1], den = a - 2 * b + d;
         const freq = sf.freqs[j] + (den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - d)) / den)) : 0) * sf.binHz;
         if (repeats(fskIn, 'fsk', freq, 2 * maxFft)) sub = { rate: freq, kind: 'fsk', prominence: prom };
+        else doubt = Math.max(doubt, prom);
       }
-      if (sub) pick = sub;
+      if (sub && doubt < sub.prominence) pick = sub;
     }
     const r = plain(pick);
     // the frequency mostly one sine at half the rate (or at it): a 1010 preamble's, or an FM tone's (tone: its Hz). The window

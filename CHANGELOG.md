@@ -21,12 +21,12 @@
   box (its Carson width is 40 kHz). FSK at a whole index (h = 2 there) has lines at its tones, which the box filter turns
   into |x|² ripple at 2 to 4 times the rate. The |Δf| line that should win missed, for two reasons: the window was
   oversampled twice over (a box past the decimation step doubles the rate, and the estimator doubled it again), and the
-  line fell short of standing on its own. Now |Δf| is taken at the window's own rate when that already holds it, and a rate
-  from |x|² alone gives way to a clear |Δf| line at a half, third or quarter of it that shows in both halves of the
-  window. On 450 FSK bursts in boxes 1 to 1.6 times their width, 12 more rates are right and 10 fewer wrong, with none
-  lost. The symbol-rate sweep, the box-width set and digital2 improve (143 to 148 right). False rates on the broadcast FM
-  capture fall from 7 boxes to 4. A carrier with only a CTCSS tone in a 12.5 kHz box now gives 200 Hz marked *or an FM
-  tone at 100 Hz*, as a 6 kHz box already did. (#24)
+  line fell short of standing on its own. Now |Δf| is also taken at the window's own rate when that is twice the box's,
+  and the better of the two lines kept. A rate from |x|² alone gives way to a clear |Δf| line at a half, third or quarter
+  of it that shows in both halves of the window, unless a lower candidate stood as clear without doing so. On 90 FSK bursts
+  each in 5 boxes 1 to 1.6 times their width (3 seeds), 13 more rates are right and 8 fewer wrong, with none lost. The
+  symbol-rate sweep (4 seeds) is equal or better, digital2 improves (143 to 145 right), and false rates on the
+  broadcast FM capture fall from 7 boxes to 4. In a 60 kHz box the example still gives 40 kBd. (#24)
 - **Line spectrum on the wrong transform for FSK:** when the symbol rate came from the frequency transitions, the line
   spectrum still opened on |x|², which can show another, louder-looking line (3.6 kHz at 21 dB beside a 1200 Bd 2FSK
   rate). It now switches to the transform the estimate used (|Δf| for FSK, |x|² otherwise), until you pick one. A rate
