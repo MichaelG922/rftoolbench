@@ -1155,6 +1155,7 @@
       ['99% OBW', m.obwLo === null ? '–' : `${fmtHz(m.obwHz)} (${fmtHz(absFreq(m.obwLo))} – ${fmtHz(absFreq(m.obwHi))})`],
     ];
     for (const [k, v] of rows) for (const text of [k, v]) { const s = document.createElement('span'); s.textContent = text; el.appendChild(s); }
+    dirty.overlay = true; // (#20) the panel is taller now: placed again, off the selection
   }
 
   // ---------- time domain / constellation window ----------

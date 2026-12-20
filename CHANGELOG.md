@@ -7,11 +7,16 @@
   rate, some rates are ambiguous by nature and only marked, and strong DC offsets or whole-index FSK under DC are not
   corrected. (#17)
 
-### Fixed
+### Development
 - **Browser test timing out when measurements arrive late:** *the selection panel moves off the selection* waited for the
-  panel to return to its first position, which it never does on a machine where the measurements arrive later and make it
-  taller. It now waits for the measurements, then for two readings in a row that agree, and checks the panel where it
-  finally sits. `npm run test:ui` runs the browser tests. (#20)
+  panel to return to its first position, which it never does when the measurements arrive later and make it taller. It
+  now waits for the measurements, then for two readings in a row (each after two animation frames) that agree. It also
+  checks boxes dragged up and to the left. `npm run test:ui` runs the browser tests. (#20)
+
+### Fixed
+- **Selection panel left over the selection once measured:** the measurements make the panel taller, and it was placed
+  again only if the pointer happened to leave the waterfall. A box dragged up and to the left kept the panel over it. It
+  is now placed again when the measurements arrive. (#20)
 - **Broadcast FM's stereo pilot as a symbol rate:** on a real broadcast FM capture, 6 of 14 boxes still giving a rate gave
   the 19 kHz pilot (18999.5 Hz): its tone in the frequency sits at the rate, which the analog check lets by for BPSK's own
   tone there. A pilot tone standing alone (within 0.15 % of 19 kHz, held to +-2 Hz by the standard; not one of the tones

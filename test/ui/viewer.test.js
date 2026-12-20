@@ -104,12 +104,16 @@ test('viewer in a browser: the selection panel moves off the selection', { skip,
       for (let k = 1; k <= 8; k++) await page.mouse('mouseMoved', from[0] + ((to[0] - from[0]) * k) / 8, from[1] + ((to[1] - from[1]) * k) / 8);
       await page.mouse('mouseReleased', ...to);
     };
-    const covered = () => page.eval(`(() => {
+    const rect = `(() => {
       const p = document.getElementById('selpanel'); if (p.hidden) return null;
       const a = p.getBoundingClientRect();
       return { a: [a.left, a.top, a.right, a.bottom] };
-    })()`);
-    for (const [f0, t0, f1, t1] of [[200e3, 0.6, 300e3, 0.9], [-450e3, 0.7, -350e3, 0.95], [200e3, 0.05, 480e3, 0.3]]) {
+    })()`;
+    const covered = () => page.eval(rect);
+    covered.src = rect;
+    // (the last two: dragged up and to the left, so the pointer ends above where the panel grows to; and a box the panel,
+    // grown by the measurements, would cover in its first corner)
+    for (const [f0, t0, f1, t1] of [[200e3, 0.6, 300e3, 0.9], [-450e3, 0.7, -350e3, 0.95], [200e3, 0.05, 480e3, 0.3], [480e3, 0.55, 200e3, 0.3], [200e3, 0.3, 480e3, 0.55]]) {
       const from = at(f0, t0), to = at(f1, t1);
       await page.eval(`(() => { const p = document.getElementById('selpanel'); if (!p.hidden) document.getElementById('selclear').click(); })()`);
       await drag(from, to);
@@ -117,11 +121,14 @@ test('viewer in a browser: the selection panel moves off the selection', { skip,
       // (#20) the measurements make the panel taller when they arrive, and it is placed again on the next frame: wait for
       // them, then for two readings in a row that agree (not for the first reading again, which a slow machine never sees)
       await until(() => page.eval(`/Channel power/.test(document.getElementById('selmeasure').textContent)`), { what: 'the measurements' });
+      // (each reading after two animation frames, so a starved frame loop cannot pass for a settled panel)
+      const framed = () => page.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(${covered.src}))))`);
       let last = '';
-      await until(async () => { const q = await covered(); const k = q ? q.a.join() : ''; const same = !!q && k === last; last = k; return same; }, { what: 'the panel to settle', every: 250 });
+      await until(async () => { const q = await framed(); const k = q ? q.a.join() : ''; const same = !!q && k === last; last = k; return same; }, { what: 'the panel to settle', every: 250 });
       const [l, t, rr, b] = (await covered()).a;
-      const ox = Math.max(0, Math.min(rr, to[0]) - Math.max(l, from[0])), oy = Math.max(0, Math.min(b, to[1]) - Math.max(t, from[1]));
-      assert.strictEqual(ox * oy, 0, `the panel (${[l, t, rr, b].map(Math.round)}) covers the selection (${[...from, ...to].map(Math.round)})`);
+      const [x0, x1] = [Math.min(from[0], to[0]), Math.max(from[0], to[0])], [y0, y1] = [Math.min(from[1], to[1]), Math.max(from[1], to[1])];
+      const ox = Math.max(0, Math.min(rr, x1) - Math.max(l, x0)), oy = Math.max(0, Math.min(b, y1) - Math.max(t, y0));
+      assert.strictEqual(ox * oy, 0, `the panel (${[l, t, rr, b].map(Math.round)}) covers the selection (${[x0, y0, x1, y1].map(Math.round)})`);
     }
     assert.deepStrictEqual(page.errors, []);
   } finally { await v.close(); fs.rmSync(dir, { recursive: true, force: true }); }
