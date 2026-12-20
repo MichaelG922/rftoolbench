@@ -683,8 +683,8 @@ shown. Treat it as a hint, not as an identification.
 
 - **Voice gives a rate now and then.** FM voice can make a line in its envelope or frequency transitions, and so can AM
   voice or voice with a CTCSS tone, more often in wide boxes and at high SNR. You then get a confident-looking rate of a few
-  hundred hertz to a few kilohertz with no caveat in the note. On a real broadcast FM capture, 7 of 462 test boxes still
-  give a rate: 4 of them are marked as possibly the stereo pilot, and 3 are not marked (88 Hz in one box beside the station,
+  hundred hertz to a few kilohertz with no caveat in the note. On a real broadcast FM capture, 4 of 462 test boxes still
+  give a rate: 1 of them is marked as possibly the stereo pilot, and 3 are not marked (88 Hz in one box beside the station,
   and two 0.1-0.2 s windows near 19 kHz but outside the pilot's tolerance). On the 48 kHz audio extracted from it, 1 of 72
   boxes gives a rate (174 Hz). Listen to the signal (*Listen*) or look at *Frequency* in Time / IQ before trusting a rate on
   something that may be analog.
@@ -697,8 +697,12 @@ shown. Treat it as a hint, not as an identification.
   hides the rate, and FSK at a whole modulation index (deviation = rate / 2) under DC is not corrected. Draw the box off the
   spike when you can.
 - **Very wide boxes:** a box a thousand times wider than a slow signal can still give a wrong, low rate. Draw the box close.
+- **FSK at a whole modulation index** (deviation a whole multiple of rate / 2), at low SNR (under about 15 dB) or in a box
+  much wider than the signal, can still give 2 to 5 times its rate: its tones make lines the box filter turns into ripple at
+  those multiples. Look at *Frequency* in Time / IQ: the symbols show as steps there.
 
-These limits were investigated in [issue #17](https://github.com/MichaelG922/rftoolbench/issues/17).
+These limits were investigated in [issue #17](https://github.com/MichaelG922/rftoolbench/issues/17) and
+[issue #24](https://github.com/MichaelG922/rftoolbench/issues/24).
 
 ## Roadmap
 

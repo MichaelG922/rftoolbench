@@ -617,3 +617,39 @@ test('symbol rate: broadcast FM\'s stereo pilot gives no rate, or one marked as 
     assert.ok(g && Math.abs(g.rate / 19200 - 1) < 0.005 && !g.pilot, `GFSK 19.2 kBd: ${JSON.stringify(g)}`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// #24: FSK at a whole index (h = 2, 3) in a box a little wider than the signal gave 3 or 4 times its rate from |x|^2 (its tones'
+// lines, turned into |x|^2 ripple by the box filter), its |Δf| line short of standing on its own. Each case below was wrong on
+// most seeds before; it holds on every seed tried.
+test('symbol rate through the box extraction: whole-index FSK in a box a little wider than it keeps its rate (#24)', () => {
+  const os = require('os');
+  const synth = require('../src/synth');
+  const { describe: describeFile, workerView } = require('../src/iq/formats');
+  const { SampleReader } = require('../src/iq/reader');
+  const { timeDomain } = require('../src/dsp/analysis');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rftb-24-'));
+  const box = (meta, t0, t1, f0, f1) => {
+    const desc = describeFile(meta), reader = new SampleReader(workerView(desc));
+    try { return S.estimateSymbolRate(timeDomain(reader, workerView(desc), { t0, t1, f0, f1, focus: null }).iq); } finally { reader.close(); }
+  };
+  try {
+    for (const [rate, h, snr, margin] of [[9600, 3, 14, 1.1], [10e3, 2, 15, 1.25], [25e3, 2, 13, 1.25]]) {
+      for (const seed of [1, 4, 6]) {
+        const recipe = { sample_rate: 1e6, duration: 0.3, seed, noise_dbfs: -50, signals: [{ type: 'fsk', order: 2, symbol_rate: rate, deviation: (h * rate) / 2, frequency: 0, start: 0.02, duration: 0.26, snr_db: snr }] };
+        const base = path.join(dir, `f${rate}-${seed}`);
+        synth.writeRecording(recipe, base);
+        const [lo, hi] = synth.occupied(synth.normalise(recipe).signals[0], synth.normalise(recipe));
+        const w = ((hi - lo) * margin) / 2, fc = (lo + hi) / 2;
+        const e = box(`${base}.sigmf-meta`, 0.02, 0.27, fc - w, fc + w);
+        assert.ok(e && Math.abs(e.rate / rate - 1) < 0.01, `2FSK ${rate} Bd h=${h} ${snr} dB, box ${margin}x, seed ${seed}: ${JSON.stringify(e)}`);
+      }
+    }
+    // the issue's own case: the README example's 10 kBd 2FSK (+-10 kHz) in a 50 kHz box gave 40 kBd from |x|^2
+    const base = path.join(dir, 'example');
+    synth.writeRecording(synth.EXAMPLE, base);
+    for (const half of [20e3, 22e3, 25e3]) {
+      const e = box(`${base}.sigmf-meta`, 0.52, 0.68, -100e3 - half, -100e3 + half);
+      assert.ok(e && Math.abs(e.rate / 10e3 - 1) < 0.01, `example 2FSK, ${2 * half / 1e3} kHz box: ${JSON.stringify(e)}`);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
