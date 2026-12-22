@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
 
 ### Documentation
 - **Known limitations of the symbol-rate estimate** are now documented in the README: voice can still give an unmarked
