@@ -1,24 +1,103 @@
 # Changelog
 
-## 1.0.1
+## 1.1.0
 
-### Documentation
-- **Known limitations of the symbol-rate estimate** are now documented in the README: voice can still give an unmarked
-  rate, some rates are ambiguous by nature and only marked, and strong DC offsets or whole-index FSK under DC are not
-  corrected. (#17)
+### Added
+- **Show Another Array of the .npz:** switches the open viewer to another array of the file in place, with that array's
+  metadata, markers and view; it used to take closing the tab and opening the file again. A Run tool bound to rerun on
+  save keeps working on the array its box was drawn on.
+- **Symbol rate on analog FM:** a broadcast FM station was given a confident "symbol rate" (76 kHz: four times its
+  19 kHz stereo pilot, or audio turned into envelope ripple). A steady tone in a signal's frequency, holding a real part of
+  its variation and within 8 times of a line found (and no whole multiple of it), now marks that line as analog modulation;
+  so does a line under 1/50 of the signal's width (when the signal fills the box, the band holding 99 % of its power),
+  with its multiples. A tone must be narrow (in a short window, random data's spectrum is not), and a square wave's
+  family (a 1010 preamble) is no tone.
+  Accuracy on digital signals is unchanged (`tools/symrate-sweep.js`); on synthetic NBFM / WFM / AM, false rates fall from
+  43 of 70 boxes to 23; on a real broadcast FM capture (`sample/`), from 363 of 462 boxes to 14. Still given: a two-tone
+  SSB test's beat note (700 + 1900 Hz gives 1200; now
+  marked, #17). The check costs some 50 ms more per estimate. The signal's width is the
+  narrower of its measured band and the band holding 99 % of its power: slow FSK at high SNR in a wide box (512 baud in
+  100-200 kHz) stood its skirts over the noise far out and lost its rate. The cost: some analog signals in a wide box at high
+  SNR, which the measured width had ruled out, now give a rate (FM voice or a test tone in 50-200 kHz, AM voice at 40 dB in
+  100 kHz: about 15 of 776 synthetic cases). (#18)
+- **Extraction at an output rate under the selection's bandwidth:** the picker offered 48 / 96 ksps for a 295 kHz signal
+  without a word. Such rates now come last, marked as cutting the selection, and the file's description says only the
+  middle was kept.
+- `test/sample.test.js`: every recording in `sample/` (not in git) measured and rendered, held to `<name>.expect.json`.
+- `tools/symrate-sweep.js`: the symbol-rate estimator's accuracy and false alarms over seeded random signals.
+- **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,
+  computed by the worker pool from a temporary SigMF file (the notebook holds only a reference). **Insert Notebook Helper**
+  adds the helper as a cell; **Open in viewer** opens the full viewer. An output from a kernel on another machine (whose
+  file is not here) says so. (#10)
+- **Compare With Another Recording:** its spectrum as a second trace, lined up in absolute frequency and in time (by the
+  extraction's recorded origin, `core:datetime`, or an offset). It can also open beside this one with the playhead, and
+  optionally the zoom, linked. Extractions now record where in their source they start (`rftoolbench:source`). (#4)
+- **Detector scoring:** **Add to truth** labels ground truth, as SigMF annotations (only inserted: the rest of the file stays as
+  it was) or as a truth file. **Score** matches the loaded candidates to the truth at an IoU threshold, colours them as
+  hits, misses and false alarms, and reports precision, recall and timing and frequency errors. **Save score…** writes JSON,
+  and `rftoolbench score` runs the same in CI with `--min-precision` / `--min-recall`. (#7)
+- **Command line:** `rftoolbench render` writes a deterministic spectrogram / spectrum PNG, and `rftoolbench measure` prints the
+  box measurements and Time / IQ estimates as JSON. Both use the viewer's DSP code. (#11)
+- **Generate Test Signal:** a SigMF recording from a JSON recipe of tones, chirps, noise and PSK / QAM / FSK / OOK bursts, each
+  annotated with its true parameters. It has a seed for byte-identical output, and `tools/synth.js` runs it from the command
+  line. (#6)
+- **View in RF Toolbench** from the Python debugger (debugpy): a complex (or (N, 2) I/Q) NumPy array in the paused program
+  becomes a temporary SigMF recording in the viewer, optionally updated at each stop. The sample rate comes from a variable
+  like `fs` or is asked for, and the files are removed when the session ends. (#9)
+- **Show Filter Response:** an FIR filter's magnitude, phase and group delay, with its -3 dB and stopband edges and its
+  stopband attenuation measured. The taps come from selected code (Python, NumPy, C, C++, MATLAB), a `.npy` or a text file.
+  The response can be overlaid on an open recording's spectrum. (#5)
+- **Copy as code** (selection panel, **C**): Python / NumPy, C or MATLAB / Octave that loads exactly the box's samples, scaled
+  as the viewer shows them, with the box centre mixed to 0 Hz. (#3)
+- **Run tool: `${output}` and rerun on save.** A tool can write a result to `${output}`, which opens beside the recording and
+  reloads on every run. *Rerun on save* reruns the tool on the box whenever you save your script, shown in the status bar. (#8)
+- **Auto-reload:** an open recording refreshes in place when its file, `.sigmf-meta` or sidecar changes on disk, keeping the
+  view, selection and markers (restored if a slow rewrite passes through a shorter file). SigMF annotations follow the meta file;
+  a scan in progress carries on. A growing capture updates every 2 s, and the view follows its end (`rftoolbench.autoReload`). (#1)
+- **NumPy `.npy` / `.npz` files** open in the viewer, read in place:
+  - complex arrays, or real `(N, 2)` I/Q pairs;
+  - for an `.npz`, a choice of array, with the sample rate and centre frequency taken from scalars saved beside it
+    (`np.savez(f, iq=x, fs=…, fc=…)`). (#2)
+- **Reopen where you left off:** each recording's zoom, playhead and colour range are kept in the workspace and restored when
+  it is opened again (`rftoolbench.rememberView`, on by default; skipped if the sample rate or length has changed).
+- **Time / IQ signal identification:** amplitude, instantaneous frequency and unwrapped phase plots with zoom; a symbol rate
+  estimated from spectral lines (power envelope for PSK / QAM / ASK, frequency transitions for FSK), typed, or measured by
+  dragging across N symbols; a symbol timing grid aligned by maximum-energy timing; an eye diagram; line spectra of |x|²,
+  |Δf|, x², x⁴ and x⁸ (symbol rate, PSK order and carrier offset); a power CCDF with PAPR.
+- **Cyclic spectrum** (Time / IQ): spectral coherence against cycle frequency (FFT accumulation method), for the symbol
+  rate of signals whose envelope line is weak.
+- **Folded view** (Time / IQ): power or amplitude stacked one period per row, the period estimated from the autocorrelation.
+- **External tools:** `rftoolbench.tools` commands run on the selected box (extracted to a temporary SigMF) in a terminal.
+- **Listen:** FM, AM, USB and LSB demodulation of the selected box, streamed from the worker pool to Web Audio; the playhead
+  follows the audio.
+- **Persistence spectrum:** how often each level occurs at each frequency over the visible span, behind the traces, counted
+  over every FFT frame by the worker pool.
+- **Occupancy:** the share of time each frequency is above the mask, with its mean.
+- Keyboard and mouse shortcut overlay: press **?** or the *?* toolbar button. A first-run tip points to it.
+- A clear error page, with likely fixes, *Try again* and *Reopen with…*, when a recording cannot be read (before: a bare
+  VS Code error).
+- *Edit Recording Metadata* as a gear button in the editor title bar; the command is offered only when an IQ viewer is active.
+- Sidecars accept SI strings (`"2.4M"`, `"433.92 MHz"`) for the sample rate and centre frequency.
+- A note when a raw file's size is not a whole number of samples (often a wrong datatype).
+- Settings carry ranges and descriptions (FFT sizes are powers of two, margin ≥ 1, guard ≥ 0, workers 0–16).
+- About 70 more unit tests (110 in all): datatypes, format edge cases, the channelizer against reference implementations,
+  extraction refusals, the worker pool, the viewer session protocol, and package / page consistency.
 
-### Development
-- **Example recordings for the development window:** `node tools/make-examples.js` writes twelve folders into
-  `test/workspace/`, one per feature (viewer, Time / IQ, Listen, Extract, masks, scoring, Compare, filter response, file
-  formats, auto-reload, Generate Test Signal, Python), each with a README saying what to try. All synthetic; git ignores
-  them.
-- **F5 opened the development window with No Folder Opened:** `.vscode/launch.json` asked it to open the checkout, which
-  VS Code won't open while another window has it. It now opens `test/workspace/`, a committed folder whose recordings git
-  ignores. (#22)
-- **Browser test timing out when measurements arrive late:** *the selection panel moves off the selection* waited for the
-  panel to return to its first position, which it never does when the measurements arrive later and make it taller. It
-  now waits for the measurements, then for two readings in a row (each after two animation frames) that agree. It also
-  checks boxes dragged up and to the left. `npm run test:ui` runs the browser tests. (#20)
+### Changed
+- **Scoring matches optimally:** the most hits, then the most total overlap, per group of overlapping boxes (the Hungarian
+  method for crowds, shortest augmenting paths for long chains). Best overlap first could lose a hit when one detection
+  overlapped two truth boxes. Groups too large to solve within their budget fall back to best overlap first, noted in the
+  score's `matching` field.
+- **Time / IQ's symbol-rate estimate is more reliable** (measured on 240 generated PSK / QAM / FSK / OOK bursts, within 1 %:
+  tight boxes 51 → 92 %, boxes twice the signal's width 58 → 92 %, five times 60 → 97 %). It works at twice the box's rate
+  (|x|² and |Δf| are twice as wide as x, so a tight box folded the line), filters a signal filling little of the box to its
+  own band, uses the whole window rather than a power of two of it, and finds the line of band-limited on / off keying
+  that a broad low-frequency hump used to hide. It takes no rate wider than the signal, and no filter's band edge for a
+  line, so a tone no longer gives one. (#6)
+- **Listen keeps up with high-rate recordings:** the box is decimated in stages (short, wide-transition filters first, the same
+  final filter as before) and the mixer uses a table instead of a running oscillator. A 250 ms audio chunk from a 20 Msps
+  recording took ~500–650 ms; now ~170–280 ms per worker, with three chunks in flight. Extraction's mixer is faster too.
+- A new persistence request stops the one before it on the workers (zooming quickly no longer queues stale work).
 
 ### Fixed
 - **4x the rate for FSK in a box a little wider than the signal:** the README example's 10 kBd 2FSK gave 40 kBd in a 50 kHz
@@ -103,109 +182,6 @@
   reopened. Linked zoom sends at most 20 updates a second while dragging, like the linked playhead. A compared recording is
   watched only while a viewer comparing with it is open and it is not open itself (then its own viewer's watcher is
   enough), and not at all with `rftoolbench.autoReload` off.
-
-### Changed
-- **Scoring matches optimally:** the most hits, then the most total overlap, per group of overlapping boxes (the Hungarian
-  method for crowds, shortest augmenting paths for long chains). Best overlap first could lose a hit when one detection
-  overlapped two truth boxes. Groups too large to solve within their budget fall back to best overlap first, noted in the
-  score's `matching` field.
-
-### Added
-- **Show Another Array of the .npz:** switches the open viewer to another array of the file in place, with that array's
-  metadata, markers and view; it used to take closing the tab and opening the file again. A Run tool bound to rerun on
-  save keeps working on the array its box was drawn on.
-- **Symbol rate on analog FM:** a broadcast FM station was given a confident "symbol rate" (76 kHz: four times its
-  19 kHz stereo pilot, or audio turned into envelope ripple). A steady tone in a signal's frequency, holding a real part of
-  its variation and within 8 times of a line found (and no whole multiple of it), now marks that line as analog modulation;
-  so does a line under 1/50 of the signal's width (when the signal fills the box, the band holding 99 % of its power),
-  with its multiples. A tone must be narrow (in a short window, random data's spectrum is not), and a square wave's
-  family (a 1010 preamble) is no tone.
-  Accuracy on digital signals is unchanged (`tools/symrate-sweep.js`); on synthetic NBFM / WFM / AM, false rates fall from
-  43 of 70 boxes to 23; on a real broadcast FM capture (`sample/`), from 363 of 462 boxes to 14. Still given: a two-tone
-  SSB test's beat note (700 + 1900 Hz gives 1200; now
-  marked, #17). The check costs some 50 ms more per estimate. The signal's width is the
-  narrower of its measured band and the band holding 99 % of its power: slow FSK at high SNR in a wide box (512 baud in
-  100-200 kHz) stood its skirts over the noise far out and lost its rate. The cost: some analog signals in a wide box at high
-  SNR, which the measured width had ruled out, now give a rate (FM voice or a test tone in 50-200 kHz, AM voice at 40 dB in
-  100 kHz: about 15 of 776 synthetic cases). (#18)
-- **Extraction at an output rate under the selection's bandwidth:** the picker offered 48 / 96 ksps for a 295 kHz signal
-  without a word. Such rates now come last, marked as cutting the selection, and the file's description says only the
-  middle was kept.
-
-### Added
-- `test/sample.test.js`: every recording in `sample/` (not in git) measured and rendered, held to `<name>.expect.json`.
-- `tools/symrate-sweep.js`: the symbol-rate estimator's accuracy and false alarms over seeded random signals.
-- **Jupyter notebooks:** `show(x, fs, fc)` draws a complex array as a zoomable waterfall and spectrum in the cell's output,
-  computed by the worker pool from a temporary SigMF file (the notebook holds only a reference). **Insert Notebook Helper**
-  adds the helper as a cell; **Open in viewer** opens the full viewer. An output from a kernel on another machine (whose
-  file is not here) says so. (#10)
-- **Compare With Another Recording:** its spectrum as a second trace, lined up in absolute frequency and in time (by the
-  extraction's recorded origin, `core:datetime`, or an offset). It can also open beside this one with the playhead, and
-  optionally the zoom, linked. Extractions now record where in their source they start (`rftoolbench:source`). (#4)
-- **Detector scoring:** **Add to truth** labels ground truth, as SigMF annotations (only inserted: the rest of the file stays as
-  it was) or as a truth file. **Score** matches the loaded candidates to the truth at an IoU threshold, colours them as
-  hits, misses and false alarms, and reports precision, recall and timing and frequency errors. **Save score…** writes JSON,
-  and `rftoolbench score` runs the same in CI with `--min-precision` / `--min-recall`. (#7)
-- **Command line:** `rftoolbench render` writes a deterministic spectrogram / spectrum PNG, and `rftoolbench measure` prints the
-  box measurements and Time / IQ estimates as JSON. Both use the viewer's DSP code. (#11)
-- **Generate Test Signal:** a SigMF recording from a JSON recipe of tones, chirps, noise and PSK / QAM / FSK / OOK bursts, each
-  annotated with its true parameters. It has a seed for byte-identical output, and `tools/synth.js` runs it from the command
-  line. (#6)
-- **View in RF Toolbench** from the Python debugger (debugpy): a complex (or (N, 2) I/Q) NumPy array in the paused program
-  becomes a temporary SigMF recording in the viewer, optionally updated at each stop. The sample rate comes from a variable
-  like `fs` or is asked for, and the files are removed when the session ends. (#9)
-- **Show Filter Response:** an FIR filter's magnitude, phase and group delay, with its -3 dB and stopband edges and its
-  stopband attenuation measured. The taps come from selected code (Python, NumPy, C, C++, MATLAB), a `.npy` or a text file.
-  The response can be overlaid on an open recording's spectrum. (#5)
-- **Copy as code** (selection panel, **C**): Python / NumPy, C or MATLAB / Octave that loads exactly the box's samples, scaled
-  as the viewer shows them, with the box centre mixed to 0 Hz. (#3)
-- **Run tool: `${output}` and rerun on save.** A tool can write a result to `${output}`, which opens beside the recording and
-  reloads on every run. *Rerun on save* reruns the tool on the box whenever you save your script, shown in the status bar. (#8)
-- **Auto-reload:** an open recording refreshes in place when its file, `.sigmf-meta` or sidecar changes on disk, keeping the
-  view, selection and markers (restored if a slow rewrite passes through a shorter file). SigMF annotations follow the meta file;
-  a scan in progress carries on. A growing capture updates every 2 s, and the view follows its end (`rftoolbench.autoReload`). (#1)
-- **NumPy `.npy` / `.npz` files** open in the viewer, read in place:
-  - complex arrays, or real `(N, 2)` I/Q pairs;
-  - for an `.npz`, a choice of array, with the sample rate and centre frequency taken from scalars saved beside it
-    (`np.savez(f, iq=x, fs=…, fc=…)`). (#2)
-- **Reopen where you left off:** each recording's zoom, playhead and colour range are kept in the workspace and restored when
-  it is opened again (`rftoolbench.rememberView`, on by default; skipped if the sample rate or length has changed).
-- **Time / IQ signal identification:** amplitude, instantaneous frequency and unwrapped phase plots with zoom; a symbol rate
-  estimated from spectral lines (power envelope for PSK / QAM / ASK, frequency transitions for FSK), typed, or measured by
-  dragging across N symbols; a symbol timing grid aligned by maximum-energy timing; an eye diagram; line spectra of |x|²,
-  |Δf|, x², x⁴ and x⁸ (symbol rate, PSK order and carrier offset); a power CCDF with PAPR.
-- **Cyclic spectrum** (Time / IQ): spectral coherence against cycle frequency (FFT accumulation method), for the symbol
-  rate of signals whose envelope line is weak.
-- **Folded view** (Time / IQ): power or amplitude stacked one period per row, the period estimated from the autocorrelation.
-- **External tools:** `rftoolbench.tools` commands run on the selected box (extracted to a temporary SigMF) in a terminal.
-- **Listen:** FM, AM, USB and LSB demodulation of the selected box, streamed from the worker pool to Web Audio; the playhead
-  follows the audio.
-- **Persistence spectrum:** how often each level occurs at each frequency over the visible span, behind the traces, counted
-  over every FFT frame by the worker pool.
-- **Occupancy:** the share of time each frequency is above the mask, with its mean.
-- Keyboard and mouse shortcut overlay: press **?** or the *?* toolbar button. A first-run tip points to it.
-- A clear error page, with likely fixes, *Try again* and *Reopen with…*, when a recording cannot be read (before: a bare
-  VS Code error).
-- *Edit Recording Metadata* as a gear button in the editor title bar; the command is offered only when an IQ viewer is active.
-- Sidecars accept SI strings (`"2.4M"`, `"433.92 MHz"`) for the sample rate and centre frequency.
-- A note when a raw file's size is not a whole number of samples (often a wrong datatype).
-- Settings carry ranges and descriptions (FFT sizes are powers of two, margin ≥ 1, guard ≥ 0, workers 0–16).
-- About 70 more unit tests (110 in all): datatypes, format edge cases, the channelizer against reference implementations,
-  extraction refusals, the worker pool, the viewer session protocol, and package / page consistency.
-
-### Changed
-- **Time / IQ's symbol-rate estimate is more reliable** (measured on 240 generated PSK / QAM / FSK / OOK bursts, within 1 %:
-  tight boxes 51 → 92 %, boxes twice the signal's width 58 → 92 %, five times 60 → 97 %). It works at twice the box's rate
-  (|x|² and |Δf| are twice as wide as x, so a tight box folded the line), filters a signal filling little of the box to its
-  own band, uses the whole window rather than a power of two of it, and finds the line of band-limited on / off keying
-  that a broad low-frequency hump used to hide. It takes no rate wider than the signal, and no filter's band edge for a
-  line, so a tone no longer gives one. (#6)
-- **Listen keeps up with high-rate recordings:** the box is decimated in stages (short, wide-transition filters first, the same
-  final filter as before) and the mixer uses a table instead of a running oscillator. A 250 ms audio chunk from a 20 Msps
-  recording took ~500–650 ms; now ~170–280 ms per worker, with three chunks in flight. Extraction's mixer is faster too.
-- A new persistence request stops the one before it on the workers (zooming quickly no longer queues stale work).
-
-### Fixed
 - A worker thread that died mid-job left its view, measurement or spectrum waiting for ever; the job now fails with a
   message and a new worker takes its place. Closing the pool settles running jobs as well as queued ones.
 - Extraction of a zero-width box crashed with a RangeError; it is now refused with a message, as are boxes outside the
@@ -220,6 +196,24 @@
 - Candidates with a negative bandwidth were drawn inside out; they are skipped and counted. Invalid JSON names the file.
 - *Find new energy* with a malformed mask, or one outside the recording's band, now says so.
 - *Show Candidates on Their Recording* on a recording that cannot be read shows an error instead of failing silently.
+
+### Documentation
+- **Known limitations of the symbol-rate estimate** are now documented in the README: voice can still give an unmarked
+  rate, some rates are ambiguous by nature and only marked, and strong DC offsets or whole-index FSK under DC are not
+  corrected. (#17)
+
+### Development
+- **Example recordings for the development window:** `node tools/make-examples.js` writes twelve folders into
+  `test/workspace/`, one per feature (viewer, Time / IQ, Listen, Extract, masks, scoring, Compare, filter response, file
+  formats, auto-reload, Generate Test Signal, Python), each with a README saying what to try. All synthetic; git ignores
+  them.
+- **F5 opened the development window with No Folder Opened:** `.vscode/launch.json` asked it to open the checkout, which
+  VS Code won't open while another window has it. It now opens `test/workspace/`, a committed folder whose recordings git
+  ignores. (#22)
+- **Browser test timing out when measurements arrive late:** *the selection panel moves off the selection* waited for the
+  panel to return to its first position, which it never does when the measurements arrive later and make it taller. It
+  now waits for the measurements, then for two readings in a row (each after two animation frames) that agree. It also
+  checks boxes dragged up and to the left. `npm run test:ui` runs the browser tests. (#20)
 
 ## 1.0.0
 
