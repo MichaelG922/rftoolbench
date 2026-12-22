@@ -8,6 +8,10 @@
   corrected. (#17)
 
 ### Development
+- **Example recordings for the development window:** `node tools/make-examples.js` writes twelve folders into
+  `test/workspace/`, one per feature (viewer, Time / IQ, Listen, Extract, masks, scoring, Compare, filter response, file
+  formats, auto-reload, Generate Test Signal, Python), each with a README saying what to try. All synthetic; git ignores
+  them.
 - **F5 opened the development window with No Folder Opened:** `.vscode/launch.json` asked it to open the checkout, which
   VS Code won't open while another window has it. It now opens `test/workspace/`, a committed folder whose recordings git
   ignores. (#22)

@@ -624,6 +624,7 @@ node --test test/*.test.js                               # ~300 unit tests, abou
 node --test test/ui/*.test.js                            # the viewer in headless Chrome: draws, no errors, no text over text (npm run test:ui)
 node tools/devserver.js <recording> [--candidates FILE]  # the viewer in a browser, same host code (UI work)
 node tools/symrate-sweep.js [--seed 1] [--count 40]      # symbol-rate estimator accuracy and false alarms (before / after a change)
+node tools/make-examples.js [folder]                     # example recordings, one folder per feature (default test/workspace/)
 python3 tools/package_vsix.py                            # -> dist/rftoolbench-<version>.vsix (no Node tooling needed)
 npx @vscode/vsce package                                 # or the standard packager (honours .vscodeignore)
 code --install-extension dist/rftoolbench-<version>.vsix # then: Developer: Reload Window
@@ -672,6 +673,28 @@ If `node` is not on your PATH, a VS Code remote server's bundled one works: `~/.
 To debug: open this folder in VS Code and press F5 (*Run RF Toolbench*). That starts an Extension Development Host on
 `test/workspace/` (VS Code won't open this folder in a second window). Put recordings there (git ignores them), or run
 *RF Toolbench: Generate Test Signal* and choose *Create example recipe*, then run it again with that recipe open.
+
+To fill that window with something to try, run `node tools/make-examples.js` first (about 35 s, about 160 MB). It writes
+twelve numbered folders into `test/workspace/`, one per feature, each with a `README.md` saying what to try:
+
+| Folder | For |
+|---|---|
+| `01-viewer-basics` | zoom, markers, selection measurements, playback; short bursts for *Row = peak* |
+| `02-time-iq` | one clean BPSK, QPSK, 8PSK, 16QAM, 64QAM, 2FSK, 4FSK and OOK burst each, a low-SNR QPSK, and a 4FSK the symbol-rate estimate misreads |
+| `03-listen-demod` | WFM, NBFM, AM, USB and LSB stations playing tones |
+| `04-extract` | six narrow channels in 2 MHz, with a candidates file for *Extract all…* |
+| `05-mask-new-energy` | signals that are always on, then new ones to find |
+| `06-candidates-scoring` | ten bursts (the truth), a good detector's candidates and a noisy one's |
+| `07-compare` | a channel filter's input and its decimated output |
+| `08-filter-response` | taps as text, `.npy`, NumPy, C, `.coe`, MATLAB, complex, and two arrays at once |
+| `09-formats` | the same capture in every format, plus files that are refused or noted |
+| `10-auto-reload` | a script that grows or rewrites a recording while it is open |
+| `11-generate-test-signal` | a recipe to generate from, and one that is refused |
+| `12-python-debugger-notebook` | a script to debug and a notebook (both need NumPy) |
+
+Every signal is synthetic and the files are the same at each run, so they are not committed: run the script again after
+a change to the generator or the readers. Give another folder to write them elsewhere (`node tools/make-examples.js
+/tmp/rftb-examples`); it replaces only its own numbered folders there.
 
 ## Known limitations
 
